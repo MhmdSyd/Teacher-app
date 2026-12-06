@@ -32,7 +32,9 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses (SDK is preinstalled on ubuntu-latest)
+        working-directory: .
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Optional - use your own signing key (repository secrets)
         # Without these secrets the app is signed with mobile/keystore/muallimi.keystore (fine for personal use).
