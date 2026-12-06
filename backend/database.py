@@ -35,10 +35,22 @@ CREATE TABLE IF NOT EXISTS locations(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
   name TEXT NOT NULL, UNIQUE(teacher_id, name));
+CREATE TABLE IF NOT EXISTS event_exceptions(
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  day TEXT NOT NULL, PRIMARY KEY(event_id, day));
 CREATE TABLE IF NOT EXISTS settings(
   teacher_id INTEGER PRIMARY KEY REFERENCES teachers(id) ON DELETE CASCADE,
   default_reminder INTEGER NOT NULL DEFAULT 15, permanent_link TEXT DEFAULT '');
 """
+
+
+MIGRATIONS = [
+    ("teachers", "subject", "TEXT DEFAULT ''"), ("teachers", "phone", "TEXT DEFAULT ''"),
+    ("teachers", "email", "TEXT DEFAULT ''"), ("teachers", "google_sub", "TEXT DEFAULT ''"),
+    ("teachers", "g_refresh", "TEXT DEFAULT ''"), ("teachers", "auto_backup", "INTEGER DEFAULT 0"),
+    ("teachers", "last_backup", "TEXT DEFAULT ''"), ("teachers", "backup_error", "TEXT DEFAULT ''"),
+    ("events", "repeat", "TEXT NOT NULL DEFAULT 'none'"), ("events", "repeat_until", "TEXT DEFAULT ''"),
+]
 
 
 def get_db():
@@ -51,9 +63,9 @@ def get_db():
 def init_db():
     with get_db() as c:
         c.executescript(SCHEMA)
-        for col in ("subject", "phone"):  # migration for older databases
+        for table, col, decl in MIGRATIONS:  # adds new columns to older databases
             try:
-                c.execute(f"ALTER TABLE teachers ADD COLUMN {col} TEXT DEFAULT ''")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             except sqlite3.OperationalError:
                 pass
 

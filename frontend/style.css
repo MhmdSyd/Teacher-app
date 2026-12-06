@@ -37,9 +37,11 @@ textarea.i{padding:8px 12px;min-height:70px}
 .tap{cursor:pointer}
 .logo{align-self:center;width:84px;height:84px;border-radius:24px;background:var(--pri);color:#fff;font:700 40px Cairo,Tahoma,sans-serif;display:flex;align-items:center;justify-content:center}
 .seg{display:flex;background:#E3ECEA;border-radius:12px;padding:4px;gap:4px}
-.seg>*{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:10px;font-weight:700;border:0;font-family:inherit;font-size:16px}
+.seg>*{background:none;color:var(--ink);cursor:pointer;flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:10px;font-weight:700;border:0;font-family:inherit;font-size:16px}
 .seg .act{background:var(--pri);color:#fff}
-.seg [disabled]{background:none;color:#8AA09D}
+.seg [disabled]{background:none;color:#8AA09D;cursor:not-allowed}
+.gbtn{display:flex;align-items:center;justify-content:center;gap:10px;background:#fff;color:#14302D;border:1.5px solid var(--bd);border-radius:12px;min-height:50px;font:700 16px Cairo,Tahoma,sans-serif;cursor:pointer}
+.gbtn:hover{background:#f0f5f4}
 #toasts{position:fixed;top:12px;left:0;right:0;z-index:99;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .toast{background:var(--ink);color:#fff;padding:10px 16px;border-radius:12px;max-width:min(440px,92vw);border-right:5px solid var(--pri);font-weight:600;font-size:14px}
 .toast.warn{border-right-color:#DC2626}.toast.ok{border-right-color:#22C55E}

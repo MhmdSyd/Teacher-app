@@ -1,0 +1,4 @@
+node_modules/
+android/
+www/fonts/
+package-lock.json.bak

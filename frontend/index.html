@@ -12,16 +12,50 @@
   <div style="text-align:center;font-size:28px;font-weight:700">مُعلّمي</div>
   <div class="t" style="text-align:center">إدارة طلابك وجدولك ومدفوعاتك في مكان واحد</div>
   <div class="seg"><button type="button" class="act">المعلم</button><button type="button" disabled title="قريباً">الطالب (قريباً)</button></div>
+  <button type="button" class="gbtn" id="g"><svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.5-.8-3-.8-4.7s.3-3.2.8-4.7l-7.9-6.1C.9 16.4 0 20.100 0 24s.9 7.600 2.600 10.800l7.900-6.100z"/><path fill="#34A853" d="M24 48c6.500 0 11.900-2.100 15.900-5.800l-7.500-5.800c-2.100 1.400-4.800 2.300-8.400 2.300-6.300 0-11.600-4.100-13.500-9.800l-7.900 6.100C6.500 42.600 14.600 48 24 48z"/></svg>المتابعة بحساب Google</button>
+  <div class="err" id="gerr" role="alert"></div>
+  <button type="button" class="link" id="localToggle" style="align-self:center">دخول بحساب محلي (تجريبي)</button>
+  <div id="local" style="display:none;flex-direction:column;gap:14px">
   <div id="nameRow" style="display:none"><label class="l" for="name">الاسم الكامل</label><input class="i" id="name" autocomplete="name"></div>
   <div><label class="l" for="u">اسم المستخدم</label><input class="i" id="u" required autocomplete="username" dir="ltr" style="text-align:right"></div>
   <div><label class="l" for="p">كلمة المرور</label><input class="i" id="p" type="password" required autocomplete="current-password" dir="ltr" style="text-align:right"></div>
   <div class="err" id="err" role="alert"></div>
   <button class="b" type="submit" id="go">تسجيل الدخول</button>
   <div class="t" style="text-align:center"><span id="q">ليس لديك حساب؟</span> <button type="button" class="link" id="sw">إنشاء حساب</button></div>
+  </div>
 </form></div>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 if(localStorage.getItem('token')) location.href='/app.html';
-let signup=false; const $=id=>document.getElementById(id);
+const $=id=>document.getElementById(id);
+let signup=false, gclient=null, gid='';
+$('localToggle').onclick=()=>{const l=$('local');l.style.display=l.style.display==='flex'?'none':'flex';};
+fetch('/api/config').then(r=>r.json()).then(c=>{gid=c.google_client_id;});
+function finish(d,isNew){
+  localStorage.setItem('token',d.token); localStorage.setItem('name',d.name);
+  if(isNew) localStorage.setItem('setup','1');
+  if(d.backup&&d.backup.exists) localStorage.setItem('restore_offer',d.backup.modified);
+  location.href='/app.html';
+}
+$('g').onclick=()=>{
+  $('gerr').textContent='';
+  if(!gid) return $('gerr').textContent='لم يتم إعداد Google بعد. راجع ملف README.';
+  if(!window.google||!google.accounts) return $('gerr').textContent='تعذر تحميل خدمة Google. تحقق من الاتصال بالإنترنت.';
+  if(!gclient) gclient=google.accounts.oauth2.initCodeClient({
+    client_id:gid, scope:'openid email profile https://www.googleapis.com/auth/drive.file', ux_mode:'popup',
+    callback:async resp=>{
+      if(resp.error) return $('gerr').textContent='تم إلغاء تسجيل الدخول';
+      try{
+        const r=await fetch('/api/google/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:resp.code})});
+        const d=await r.json(); if(!r.ok) throw new Error(typeof d.detail==='string'?d.detail:'تعذر تسجيل الدخول');
+        if(!d.drive_ok) alert('لم تسمح بالوصول إلى Google Drive، لذلك لن يعمل النسخ الاحتياطي. يمكنك الدخول مرة أخرى وتفعيله.');
+        finish(d,d.is_new);
+      }catch(x){$('gerr').textContent=x.message;}
+    },
+    error_callback:()=>{$('gerr').textContent='تم إغلاق نافذة Google';}
+  });
+  gclient.requestCode();
+};
 $('sw').onclick=()=>{signup=!signup;
   $('nameRow').style.display=signup?'block':'none';
   $('go').textContent=signup?'إنشاء حساب':'تسجيل الدخول';

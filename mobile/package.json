@@ -1,0 +1,22 @@
+{
+  "name": "muallimi-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "مُعلّمي - تطبيق أندرويد (Capacitor) يعمل بدون خادم",
+  "scripts": {
+    "prepare:www": "node scripts/prepare-www.mjs",
+    "android:init": "npm run prepare:www && (test -d android || npx cap add android) && python3 native/patch-android.py && npx capacitor-assets generate --android --assetPath assets && npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/local-notifications": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^7.4.0",
+    "@fontsource/cairo": "^5.1.0"
+  }
+}

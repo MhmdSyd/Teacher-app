@@ -138,52 +138,94 @@ class EventIn(BaseModel):
     link: str = ""
     reminder: int = 15
     student_ids: list[int] = []
+    repeat: str = "none"  # none | weekly
+    repeat_until: str = ""
+
+
+def expand(rows, frm: datetime, to: datetime):
+    """Turns stored events into concrete occurrences between frm and to."""
+    out = []
+    for r in rows:
+        s = datetime.fromisoformat(r["start"])
+        if r["repeat"] != "weekly":
+            if frm <= s < to:
+                out.append(dict(r))
+            continue
+        skip = {e["day"] for e in query("SELECT day FROM event_exceptions WHERE event_id=?", (r["id"],))}
+        until = date.fromisoformat(r["repeat_until"]) if r["repeat_until"] else None
+        k = 0 if frm.date() <= s.date() else -(-(frm.date() - s.date()).days // 7)
+        while True:
+            occ = s + timedelta(weeks=k)
+            if occ >= to or (until and occ.date() > until):
+                break
+            if occ >= frm and occ.date().isoformat() not in skip:
+                out.append({**dict(r), "start": occ.strftime("%Y-%m-%dT%H:%M")})
+            k += 1
+    return out
+
+
+def events_between(tid, frm: datetime, to: datetime):
+    f, t = frm.strftime("%Y-%m-%dT%H:%M"), to.strftime("%Y-%m-%dT%H:%M")
+    rows = query("SELECT * FROM events WHERE teacher_id=? AND ((repeat!='weekly' AND start>=? AND start<?) "
+                 "OR (repeat='weekly' AND start<? AND (repeat_until='' OR repeat_until>=?)))",
+                 (tid, f, t, t, frm.date().isoformat()))
+    return sorted(expand(rows, frm, to), key=lambda e: e["start"])
 
 
 def events_out(rows):
-    ids = [r["id"] for r in rows]
+    ids = list({r["id"] for r in rows})
     names = {}
     if ids:
         q = ",".join("?" * len(ids))
         for r in query(f"SELECT es.event_id,s.id,s.name FROM event_students es "
                        f"JOIN students s ON s.id=es.student_id WHERE es.event_id IN ({q})", ids):
             names.setdefault(r["event_id"], []).append({"id": r["id"], "name": r["name"]})
-    return [{**dict(r), "students": names.get(r["id"], [])} for r in rows]
+    return [{**dict(r), "students": names.get(r["id"], []), "occ": r["start"][:10]} for r in rows]
 
 
 def save_event(eid, d: EventIn, tid):
-    if d.kind not in ("lecture", "busy"):
-        raise HTTPException(400, "نوع الموعد غير صحيح")
+    if d.kind not in ("lecture", "busy") or d.repeat not in ("none", "weekly"):
+        raise HTTPException(400, "بيانات الموعد غير صحيحة")
     try:
         datetime.fromisoformat(d.start)
+        if d.repeat_until:
+            date.fromisoformat(d.repeat_until)
     except ValueError:
         raise HTTPException(400, "الموعد غير صحيح")
     if d.duration < 5:
         raise HTTPException(400, "المدة غير صحيحة")
+    if d.repeat == "none":
+        d.repeat_until = ""
     ids = [s["id"] for s in query("SELECT id FROM students WHERE teacher_id=?", (tid,)) if s["id"] in d.student_ids]
     if d.kind == "busy":
         ids, d.link = [], ""
+    vals = (d.kind, d.title, d.start, d.duration, d.link, d.reminder, d.repeat, d.repeat_until)
     if eid is None:
-        eid = execute("INSERT INTO events(teacher_id,kind,title,start,duration,link,reminder) VALUES(?,?,?,?,?,?,?)",
-                      (tid, d.kind, d.title, d.start, d.duration, d.link, d.reminder))
+        eid = execute("INSERT INTO events(kind,title,start,duration,link,reminder,repeat,repeat_until,teacher_id) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)", vals + (tid,))
     else:
-        execute("UPDATE events SET kind=?,title=?,start=?,duration=?,link=?,reminder=? WHERE id=?",
-                (d.kind, d.title, d.start, d.duration, d.link, d.reminder, eid))
+        execute("UPDATE events SET kind=?,title=?,start=?,duration=?,link=?,reminder=?,repeat=?,repeat_until=? WHERE id=?",
+                vals + (eid,))
         execute("DELETE FROM event_students WHERE event_id=?", (eid,))
+        execute("DELETE FROM event_exceptions WHERE event_id=?", (eid,))
     for sid in ids:
         execute("INSERT INTO event_students(event_id,student_id) VALUES(?,?)", (eid, sid))
 
 
 def own_event(eid, tid):
-    if not query("SELECT id FROM events WHERE id=? AND teacher_id=?", (eid, tid), one=True):
+    row = query("SELECT * FROM events WHERE id=? AND teacher_id=?", (eid, tid), one=True)
+    if not row:
         raise HTTPException(404, "الموعد غير موجود")
+    return row
 
 
 @router.get("/events")
 def list_events(frm: str = Query(alias="from"), to: str = Query(), t=Depends(current_teacher)):
-    rows = query("SELECT * FROM events WHERE teacher_id=? AND start>=? AND start<? ORDER BY start",
-                 (t["id"], frm, to))
-    return events_out(rows)
+    try:
+        a, b = datetime.fromisoformat(frm), datetime.fromisoformat(to)
+    except ValueError:
+        raise HTTPException(400, "تاريخ غير صحيح")
+    return events_out(events_between(t["id"], a, b))
 
 
 @router.post("/events")
@@ -193,16 +235,25 @@ def add_event(d: EventIn, t=Depends(current_teacher)):
 
 
 @router.put("/events/{eid}")
-def edit_event(eid: int, d: EventIn, t=Depends(current_teacher)):
-    own_event(eid, t["id"])
-    save_event(eid, d, t["id"])
+def edit_event(eid: int, d: EventIn, occ: str = "", t=Depends(current_teacher)):
+    row = own_event(eid, t["id"])
+    if occ and row["repeat"] == "weekly" and occ > row["start"][:10]:
+        # edit "this and following": close the old series the week before, start a new one
+        end = (date.fromisoformat(occ) - timedelta(days=7)).isoformat()
+        execute("UPDATE events SET repeat_until=? WHERE id=?", (end, eid))
+        save_event(None, d, t["id"])
+    else:
+        save_event(eid, d, t["id"])
     return {"ok": True}
 
 
 @router.delete("/events/{eid}")
-def del_event(eid: int, t=Depends(current_teacher)):
-    own_event(eid, t["id"])
-    execute("DELETE FROM events WHERE id=?", (eid,))
+def del_event(eid: int, occ: str = "", scope: str = "all", t=Depends(current_teacher)):
+    row = own_event(eid, t["id"])
+    if scope == "one" and occ and row["repeat"] == "weekly":
+        execute("INSERT OR IGNORE INTO event_exceptions(event_id,day) VALUES(?,?)", (eid, occ))
+    else:
+        execute("DELETE FROM events WHERE id=?", (eid,))
     return {"ok": True}
 
 
@@ -230,11 +281,8 @@ def put_settings(d: SettingsIn, t=Depends(current_teacher)):
 def notifications(t=Depends(current_teacher)):
     studs = students_with_status(t["id"])
     now = datetime.now()
-    horizon = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
-    rows = query("SELECT * FROM events WHERE teacher_id=? AND reminder>0 AND start>=? AND start<=? ORDER BY start",
-                 (t["id"], now.strftime("%Y-%m-%dT%H:%M"), horizon))
     upcoming = []
-    for e in events_out(rows):
+    for e in events_out([e for e in events_between(t["id"], now, now + timedelta(hours=2)) if e["reminder"] > 0]):
         mins = int((datetime.fromisoformat(e["start"]) - now).total_seconds() // 60)
         if mins <= e["reminder"]:
             upcoming.append({**e, "minutes": mins})

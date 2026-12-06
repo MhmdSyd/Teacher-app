@@ -1,0 +1,86 @@
+name: Build Android app
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['mobile/**', '.github/workflows/android.yml']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only needed to attach the APK to a GitHub Release when you push a tag like v1.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      VERSION_NAME: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Optional - use your own signing key (repository secrets)
+        # Without these secrets the app is signed with mobile/keystore/muallimi.keystore (fine for personal use).
+        env:
+          KS_B64: ${{ secrets.MU_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/custom.keystore"
+            echo "MU_KEYSTORE=$RUNNER_TEMP/custom.keystore" >> "$GITHUB_ENV"
+            echo "MU_STORE_PASS=${{ secrets.MU_STORE_PASS }}" >> "$GITHUB_ENV"
+            echo "MU_KEY_ALIAS=${{ secrets.MU_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "MU_KEY_PASS=${{ secrets.MU_KEY_PASS }}" >> "$GITHUB_ENV"
+            echo "Using custom keystore"
+          fi
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate the Android project (fonts, native code, icons, sync)
+        run: npm run android:init
+
+      - name: Show signing SHA-1 (needed once in Google Cloud Console)
+        run: |
+          KS="${MU_KEYSTORE:-keystore/muallimi.keystore}"
+          PASS="${MU_STORE_PASS:-muallimi-teacher}"
+          ALIAS="${MU_KEY_ALIAS:-muallimi}"
+          SHA=$(keytool -list -v -keystore "$KS" -alias "$ALIAS" -storepass "$PASS" 2>/dev/null | grep -E "SHA1:" | head -1 | sed 's/^ *//')
+          echo "$SHA"
+          { echo "### Signing certificate"; echo "Package name: \`com.teacherapp.muallimi\`"; echo; echo "\`$SHA\`"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build release APK + AAB
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Collect outputs
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk dist/muallimi.apk
+          cp android/app/build/outputs/bundle/release/*.aab dist/muallimi.aab
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muallimi-android
+          path: mobile/dist/*
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mobile/dist/muallimi.apk
