@@ -65,9 +65,35 @@ jobs:
           echo "$SHA"
           { echo "### Signing certificate"; echo "Package name: \`com.teacherapp.muallimi\`"; echo; echo "\`$SHA\`"; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Use Google's Maven Central mirror (Maven Central rate-limits GitHub runners with HTTP 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def swap = { repos ->
+            repos.all { repo ->
+              if (repo instanceof MavenArtifactRepository && repo.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                repo.url = mirror
+              }
+            }
+          }
+          beforeSettings { s -> swap(s.pluginManagement.repositories); swap(s.dependencyResolutionManagement.repositories) }
+          allprojects { p -> swap(p.buildscript.repositories); swap(p.repositories) }
+          EOF
+          sed -i 's/^          //' ~/.gradle/init.d/mirror.gradle
+          cat ~/.gradle/init.d/mirror.gradle
+
       - name: Build release APK + AAB
         working-directory: mobile/android
-        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+        run: |
+          # dependency downloads from Maven Central occasionally fail on CI; retry a few times
+          for i in 1 2 3; do
+            ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace \
+              -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 \
+              -Dorg.gradle.internal.repository.max.retries=5 && exit 0
+            echo "Build attempt $i failed, retrying in 20s..."; sleep 20
+          done
+          exit 1
 
       - name: Collect outputs
         run: |
