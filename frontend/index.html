@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مُعلّمي - تسجيل الدخول</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="p"><form class="sc" id="f" style="justify-content:center;gap:14px;padding:28px">
+  <div class="logo">م</div>
+  <div style="text-align:center;font-size:28px;font-weight:700">مُعلّمي</div>
+  <div class="t" style="text-align:center">إدارة طلابك وجدولك ومدفوعاتك في مكان واحد</div>
+  <div class="seg"><button type="button" class="act">المعلم</button><button type="button" disabled title="قريباً">الطالب (قريباً)</button></div>
+  <div id="nameRow" style="display:none"><label class="l" for="name">الاسم الكامل</label><input class="i" id="name" autocomplete="name"></div>
+  <div><label class="l" for="u">اسم المستخدم</label><input class="i" id="u" required autocomplete="username" dir="ltr" style="text-align:right"></div>
+  <div><label class="l" for="p">كلمة المرور</label><input class="i" id="p" type="password" required autocomplete="current-password" dir="ltr" style="text-align:right"></div>
+  <div class="err" id="err" role="alert"></div>
+  <button class="b" type="submit" id="go">تسجيل الدخول</button>
+  <div class="t" style="text-align:center"><span id="q">ليس لديك حساب؟</span> <button type="button" class="link" id="sw">إنشاء حساب</button></div>
+</form></div>
+<script>
+if(localStorage.getItem('token')) location.href='/app.html';
+let signup=false; const $=id=>document.getElementById(id);
+$('sw').onclick=()=>{signup=!signup;
+  $('nameRow').style.display=signup?'block':'none';
+  $('go').textContent=signup?'إنشاء حساب':'تسجيل الدخول';
+  $('q').textContent=signup?'لديك حساب؟':'ليس لديك حساب؟';
+  $('sw').textContent=signup?'تسجيل الدخول':'إنشاء حساب'; $('err').textContent='';};
+$('f').onsubmit=async e=>{
+  e.preventDefault(); $('err').textContent='';
+  const body={username:$('u').value,password:$('p').value}; if(signup) body.name=$('name').value;
+  try{
+    const r=await fetch('/api/'+(signup?'signup':'login'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(!r.ok) throw new Error(typeof d.detail==='string'?d.detail:'بيانات غير صحيحة');
+    localStorage.setItem('token',d.token); localStorage.setItem('name',d.name);
+    if(signup) localStorage.setItem('setup','1');
+    location.href='/app.html';
+  }catch(x){$('err').textContent=x.message;}
+};
+</script>
+</body></html>
