@@ -21,7 +21,7 @@ const badge = st => `<span class="bd ${STATUS[st][1]}">${STATUS[st][0]}</span>`;
 
 const S = {
   screen: localStorage.getItem('setup') ? 'setup' : 'home', day: new Date(), view: 'day',
-  students: [], locations: [], settings: { default_reminder: 15, permanent_link: '' }, me: {},
+  students: [], locations: [], settings: { default_reminder: 15, permanent_link: '', links: [] }, me: {},
   events: [], ev: null, edit: null, cur: null, filter: 'all', q: '', late: 0
 };
 
@@ -41,7 +41,27 @@ const NATIVE = (window.Capacitor && Capacitor.Plugins) || {};
 function toast(msg, type = '') {
   const t = document.createElement('div'); t.className = 'toast ' + type; t.textContent = msg;
   $('toasts').appendChild(t); setTimeout(() => t.remove(), 5000);
+  return t;
 }
+// live countdown banner for an upcoming appointment: its text keeps updating ("بعد 30 دقيقة" ... "Now – الآن")
+const liveBanners = new Map();
+function liveBanner(key, startMs, who) {
+  if (liveBanners.has(key)) return;
+  const el = document.createElement('div'); el.className = 'toast live'; el.setAttribute('role', 'status');
+  el.onclick = () => { el.remove(); liveBanners.delete(key); };
+  $('toasts').appendChild(el); liveBanners.set(key, { el, startMs, who });
+  tickBanners();
+}
+function tickBanners() {
+  const now = Date.now();
+  liveBanners.forEach((b, k) => {
+    if (now > b.startMs + 60000) { b.el.remove(); liveBanners.delete(k); return; } // "Now" stays for one minute
+    const m = Remain.left(b.startMs, now), t = Remain.msg(m, b.who);
+    if (b.el.textContent !== t) b.el.textContent = t;
+    b.el.classList.toggle('now', m <= 0);
+  });
+}
+setInterval(tickBanners, 5000);
 const browserNotify = (t, b) => {
   const LN = NATIVE.LocalNotifications;
   if (LN) LN.schedule({ notifications: [{ id: 900000 + Math.floor(Math.random() * 90000), title: t, body: b, schedule: { at: new Date(Date.now() + 500) } }] }).catch(() => {});
@@ -58,11 +78,13 @@ function scheduleReminders() {
       const list = [];
       for (const e of evs) {
         if (!(e.reminder > 0) || e.cancelled) continue;
-        const at = new Date(new Date(e.start).getTime() - e.reminder * 60000);
-        if (at <= now) continue;
+        const start = new Date(e.start), at = new Date(start.getTime() - e.reminder * 60000);
+        if (start <= now) continue;
         const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'حصة');
-        list.push({ id: 1 + list.length, title: 'موعد قادم', body: `موعدك القادم بعد ${e.reminder} دقيقة: ${who}`, schedule: { at, allowWhileIdle: true } });
-        if (list.length >= 60) break;
+        // exact remaining time at the moment it fires, then a second one at the start: "Now – الآن"
+        if (at > now) list.push({ id: 1 + list.length, title: 'موعد قادم', body: Remain.msg(e.reminder, who), schedule: { at, allowWhileIdle: true } });
+        list.push({ id: 1 + list.length, title: Remain.NOW, body: who, schedule: { at: start, allowWhileIdle: true } });
+        if (list.length >= 100) break;
       }
       const pend = await LN.getPending();
       const old = (pend.notifications || []).filter(n => n.id < 900000);
@@ -118,13 +140,31 @@ function choiceDlg(title, body, opts) { // opts: [[label, value, css]]
     m.querySelectorAll('button').forEach(b => b.onclick = () => { m.remove(); res(b.dataset.i === 'x' ? null : opts[+b.dataset.i][1]); });
   });
 }
+// add / edit one fixed meeting link; `save(vals)` may throw (its message is shown in the dialog). Resolves true when saved.
+function linkDlg(title, init, save) {
+  return new Promise(res => {
+    const m = document.createElement('div'); m.className = 'm';
+    m.innerHTML = `<div class="c" role="dialog" aria-modal="true" style="gap:8px"><b style="font-size:18px">${esc(title)}</b>
+      <label class="l" for="ln">اسم الرابط</label><input class="i" id="ln" maxlength="60" autocomplete="off" placeholder="مثال: غرفة Zoom الثابتة" value="${esc(init.name)}">
+      <label class="l" for="lu">الرابط</label><input class="i" id="lu" dir="ltr" style="text-align:right" autocomplete="off" inputmode="url" placeholder="https://..." value="${esc(init.url)}">
+      <div class="err" id="lerr" role="alert"></div>
+      <div class="r"><button class="b" id="dok" style="flex:1">حفظ</button><button class="s" id="dno" style="flex:1">إلغاء</button></div></div>`;
+    app.appendChild(m); m.querySelector('#ln').focus();
+    m.querySelector('#dno').onclick = () => { m.remove(); res(false); };
+    m.querySelector('#dok').onclick = async () => {
+      const b = m.querySelector('#dok'); b.disabled = true;
+      try { await save({ name: m.querySelector('#ln').value, url: m.querySelector('#lu').value }); m.remove(); res(true); }
+      catch (x) { m.querySelector('#lerr').textContent = x.message; b.disabled = false; }
+    };
+  });
+}
 const hdr = (title, o = {}) => o.back
   ? `<div class="h"><button class="bk" data-go="${o.back}">‹ رجوع</button><span>${title}</span><span></span></div>`
   : `<div class="h"><span>${title}</span>${o.act || ''}</div>`;
 const fld = (label, id, o = {}) => `<label class="l" for="${id}">${label}</label>` +
   (o.area ? `<textarea class="i" id="${id}" rows="2">${esc(o.val)}</textarea>`
     : `<input class="i" id="${id}" type="${o.type || 'text'}" value="${esc(o.val)}" ${o.ph ? `placeholder="${o.ph}"` : ''} ${o.dir ? 'dir="ltr" style="text-align:right"' : ''} ${o.min != null ? `min="${o.min}"` : ''}>`);
-const remSelect = (id, val) => `<select class="i" id="${id}">${[[0, 'بدون'], [5, '5 دقائق'], [10, '10 دقائق'], [15, '15 دقيقة'], [30, '30 دقيقة']]
+const remSelect = (id, val) => `<select class="i" id="${id}">${[[0, 'بدون'], [5, '5 دقائق'], [10, '10 دقائق'], [15, '15 دقيقة'], [30, '30 دقيقة'], [60, 'ساعة'], [120, 'ساعتان']]
   .map(([v, t]) => `<option value="${v}" ${+val === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 const evEnd = e => new Date(e.start).getTime() + e.duration * 60000;
 const isPast = e => evEnd(e) < Date.now();
@@ -166,6 +206,9 @@ function go(screen, p = {}) {
   if (screen === 'sform' && !('edit' in p)) p.edit = null;
   Object.assign(S, p, { screen }); render();
 }
+// keeps the floating notifications just above the bottom navigation bar (or at the bottom edge on screens without it)
+function syncToastOffset() { const nv = app.querySelector('.nv'); document.documentElement.style.setProperty('--nav-h', (nv ? nv.offsetHeight : 0) + 'px'); }
+window.addEventListener('resize', syncToastOffset);
 let renderToken = 0;
 async function render() {
   const tk = ++renderToken;
@@ -174,6 +217,7 @@ async function render() {
   catch (e) { if (tk !== renderToken) return; out = [`${hdr('خطأ')}<div class="sc"><div class="c">${esc(e.message)}</div></div>`]; }
   if (tk !== renderToken) return;
   app.innerHTML = out[0] + (NO_NAV.includes(S.screen) ? '' : navHtml());
+  syncToastOffset();
   app.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
   app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => {
     if (ev.target.closest('a,button')) return;
@@ -368,7 +412,13 @@ SCREENS.lecture = async () => {
     });
     $('fdu').onchange = () => { const c = $('fdu').value === 'custom'; $('fduc').style.display = c ? '' : 'none'; if (c) $('fduc').focus(); };
     const mode = on => { $('lmSaved').className = on === 's' ? 'b' : 's'; $('lmNew').className = on === 'n' ? 'b' : 's'; $('lmSaved').style.cssText = 'flex:1;min-height:44px'; $('lmNew').style.cssText = 'flex:1;min-height:44px;font-size:14px'; };
-    $('lmSaved').onclick = () => { if (!S.settings.permanent_link) toast('لم تحفظ رابطاً بعد. أضفه من الإعدادات.', 'warn'); $('flk').value = S.settings.permanent_link || ''; mode('s'); };
+    $('lmSaved').onclick = async () => {
+      let links = []; try { links = await api('/links'); } catch (x) { toast(x.message, 'warn'); return; }
+      if (!links.length) { toast('لم تحفظ رابطاً بعد. أضفه من الإعدادات ← روابط الاجتماعات.', 'warn'); return; }
+      const pick = links.length === 1 ? links[0].url : await choiceDlg('اختر رابطاً محفوظاً', 'اضغط على الرابط الذي تريد استخدامه لهذه الحصة.', links.map(l => [`${esc(l.name)}<br><span class="t" dir="ltr" style="word-break:break-all">${esc(l.url)}</span>`, l.url, 's']));
+      if (pick == null) return;
+      $('flk').value = pick; mode('s');
+    };
     $('lmNew').onclick = async () => {
       const b = $('lmNew'), txt = b.textContent; b.disabled = true; b.textContent = 'جارٍ الإنشاء…';
       try { const r = await api('/meet/new', 'POST'); $('flk').value = r.url; mode('n'); toast('تم إنشاء رابط Google Meet', 'ok'); }
@@ -477,8 +527,11 @@ SCREENS.sdet = async () => {
   () => {
     $('edit').onclick = () => go('sform', { edit: s });
     if ($('pay')) $('pay').onclick = async () => {
-      const body = lessons ? `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وخصم ${s.lessons_per} حصص من العداد (الحصة ${s.lesson_count}) وبدء دورة جديدة.`
-        : `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وتغيير الحالة إلى تم الدفع.`;
+      const per = +s.lessons_per, cnt = +s.lesson_count;
+      const body = !lessons ? `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وتغيير الحالة إلى تم الدفع.`
+        : s.pay_type === 'prepaid' ? `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م عن الدورة الحالية (الحصة ${cnt} من ${per}) وتغيير الحالة إلى تم الدفع. يبدأ عداد جديد عند اكتمال ${per} حصص.`
+        : cnt >= per ? `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م عن ${per} حصص مكتملة (الحصة ${cnt}) وتغيير الحالة إلى تم الدفع، وما زاد عن ${per} يُرحَّل للدورة التالية.`
+        : `سيتم تسجيل دفعة مقدّمة من ${s.name} بقيمة ${s.fee} ج.م عن الدورة الحالية (الحصة ${cnt} من ${per}) وتغيير الحالة إلى تم الدفع. يبدأ عداد جديد عند اكتمال ${per} حصص.`;
       if (!await confirmDlg('تأكيد تسجيل الدفعة', body)) return;
       try { await api(`/students/${s.id}/pay`, 'POST', { amount: s.fee }); toast('تم تسجيل الدفعة', 'ok'); checkNotifs(); render(); } catch (x) { toast(x.message, 'warn'); }
     };
@@ -508,7 +561,8 @@ SCREENS.sform = async () => {
   <div id="lBox" style="display:none;flex-direction:column;gap:6px">
     ${fld('عدد الحصص في الدورة', 'slp', { type: 'number', val: s.lessons_per ?? 8, min: 1 })}
     ${fld('رقم الحصة الحالية / الأخيرة', 'slc', { type: 'number', val: s.lesson_count ?? 0, min: 0 })}
-    <div class="t">مثال: 3 من 8. يزيد العداد تلقائياً مع كل حصة تنتهي في الجدول، وعند الوصول للعدد المتفق عليه تصبح الحالة «مستحق الدفع».</div></div>
+    <div class="t">مثال: 3 من 8. يزيد العداد تلقائياً مع كل حصة تنتهي في الجدول (والحصص الملغاة لا تُحتسب).</div>
+    <div class="c t" id="lHint"></div></div>
   ${fld('ملاحظات (اختياري)', 'sno', { val: s.notes, area: 1 })}
   <div class="err" id="err" role="alert"></div><div style="flex:1"></div><button class="b" id="save">حفظ الطالب</button></div>`,
   () => {
@@ -516,10 +570,14 @@ SCREENS.sform = async () => {
     const st = (id, on) => { $(id).className = on ? 'b' : 's'; $(id).style.cssText = 'flex:1;min-height:44px'; };
     const paint = () => {
       st('cm', calc === 'monthly'); st('cl', calc === 'lessons'); st('tp', type === 'prepaid'); st('tq', type === 'postpaid'); st('k2', kind === 'first_lesson'); st('k1', kind === 'last_payment');
+      const per = +$('slp').value || 8;
+      $('lHint').textContent = type === 'prepaid'
+        ? `مقدم: الطالب «مستحق الدفع» إذا كان عدد حصصه أقل من 3 (حتى الحصة 2)، ويصبح «متأخر» بعد أكثر من حصتين دون دفع. عند اكتمال ${per} حصص يعود العداد إلى 0 وتبدأ دورة جديدة. عند تسجيل دفعة تصبح الحالة «تم الدفع» فوراً.`
+        : `مؤخر: من 0 إلى ${per - 1} حصة «غير مستحق الدفع»، عند ${per} «مستحق الدفع»، وأكثر من ${per} «متأخر». عند تسجيل دفعة تصبح الحالة «تم الدفع» فوراً.`;
       $('mBox').style.display = calc === 'monthly' ? 'flex' : 'none'; $('lBox').style.display = calc === 'lessons' ? 'flex' : 'none';
       $('mHint').textContent = kind === 'last_payment' ? 'الدفعة القادمة بعد شهر من تاريخ آخر دفعة، وتتكرر كل شهر.' : 'تبدأ دورة الدفع الأولى من تاريخ أول حصة، وتتكرر كل شهر.';
     };
-    paint();
+    $('slp').oninput = paint; paint();
     [['cm', () => calc = 'monthly'], ['cl', () => calc = 'lessons'], ['tp', () => type = 'prepaid'], ['tq', () => type = 'postpaid'], ['k2', () => kind = 'first_lesson'], ['k1', () => kind = 'last_payment']]
       .forEach(([id, fn]) => $(id).onclick = () => { fn(); paint(); });
     $('save').onclick = async () => {
@@ -571,11 +629,29 @@ SCREENS.notif = async () => {
     $('save').onclick = async () => { S.settings.default_reminder = +$('rem').value; await api('/settings', 'PUT', S.settings); toast('تم الحفظ', 'ok'); };
   }];
 };
-SCREENS.link = async () => [`${hdr('روابط الاجتماعات', { back: 'settings' })}<div class="sc">
-  ${fld('رابط الاجتماع الثابت', 'lk', { val: S.settings.permanent_link, dir: 1, ph: 'https://...' })}
-  <div class="c t">يمكنك استخدامه في أي حصة بزر «رابط محفوظ»، أو إنشاء رابط جديد لحصة بعينها.</div>
-  <div style="flex:1"></div><button class="b" id="save">حفظ</button></div>`,
-  () => $('save').onclick = async () => { S.settings.permanent_link = $('lk').value.trim(); await api('/settings', 'PUT', S.settings); toast('تم الحفظ', 'ok'); }];
+SCREENS.link = async () => {
+  const links = await api('/links'); S.settings.links = links;
+  return [`${hdr('روابط الاجتماعات', { back: 'settings' })}<div class="sc">
+  <div class="c t">أضف روابط ثابتة (Zoom وTeams وMeet وغيرها) باسم تختاره لكل رابط، ثم اخترها من زر «رابط محفوظ» عند إضافة أي حصة.</div>
+  <button class="b" id="addLk">+ إضافة رابط</button>
+  ${links.length ? links.map(l => `<div class="c" data-lk="${l.id}"><b>${esc(l.name)}</b><a class="t" href="${esc(l.url)}" dir="ltr" style="text-align:right;word-break:break-all">${esc(l.url)}</a>
+    <div class="r" style="margin-top:6px"><button class="s" data-edit="${l.id}" style="flex:1;min-height:40px">تعديل</button><button class="s danger" data-del="${l.id}" style="flex:1;min-height:40px">حذف</button></div></div>`).join('')
+    : '<div class="c t" id="noLk">لا توجد روابط محفوظة بعد.</div>'}
+  </div>`,
+  () => {
+    const done = () => render();
+    $('addLk').onclick = async () => { if (await linkDlg('رابط جديد', { name: '', url: '' }, v => api('/links', 'POST', v))) { toast('تمت إضافة الرابط', 'ok'); done(); } };
+    app.querySelectorAll('[data-edit]').forEach(b => b.onclick = async () => {
+      const l = links.find(x => x.id === +b.dataset.edit);
+      if (await linkDlg('تعديل الرابط', l, v => api('/links/' + l.id, 'PUT', v))) { toast('تم حفظ التعديل', 'ok'); done(); }
+    });
+    app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+      const l = links.find(x => x.id === +b.dataset.del);
+      if (!(await confirmDlg('حذف الرابط', `هل تريد حذف «${l.name}»؟ الحصص التي استخدمته تحتفظ برابطها.`))) return;
+      try { await api('/links/' + l.id, 'DELETE'); toast('تم الحذف', 'ok'); done(); } catch (x) { toast(x.message, 'warn'); }
+    });
+  }];
+};
 SCREENS.loc = async () => {
   await loadLocations();
   return [`${hdr('خيارات العنوان', { back: 'settings' })}<div class="sc">
@@ -645,12 +721,13 @@ SCREENS.backup = async () => {
 };
 SCREENS.setup = async () => [`${hdr('إعداد الملف الشخصي')}<div class="sc">
   ${fld('الاسم الكامل', 'pn', { val: S.me.name })}${fld('المادة', 'ps', { val: S.me.subject })}${fld('رقم الهاتف', 'pp', { val: S.me.phone, dir: 1 })}
-  ${fld('رابط اجتماع افتراضي (اختياري)', 'lk', { val: S.settings.permanent_link, dir: 1, ph: 'https://...' })}
+  ${fld('رابط اجتماع ثابت (اختياري، يمكنك إضافة المزيد من الإعدادات)', 'lk', { val: '', dir: 1, ph: 'https://...' })}
   <div class="err" id="err" role="alert"></div><div style="flex:1"></div><button class="b" id="save">حفظ والانتقال للرئيسية</button></div>`,
   () => $('save').onclick = async () => {
     try {
       await api('/profile', 'PUT', { name: $('pn').value, subject: $('ps').value, phone: $('pp').value });
-      S.settings.permanent_link = $('lk').value.trim(); await api('/settings', 'PUT', S.settings);
+      await api('/settings', 'PUT', S.settings);
+      if ($('lk').value.trim()) await api('/links', 'POST', { name: 'رابط الاجتماع', url: $('lk').value });
       localStorage.removeItem('setup'); await loadMe(); go('home');
     } catch (x) { err(x.message); }
   }];
@@ -668,7 +745,8 @@ async function checkNotifs() {
   n.upcoming.forEach(e => {
     const key = e.id + e.start; if (shownEv.has(key)) return; shownEv.add(key);
     const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'حصة');
-    const m = `موعدك القادم بعد ${e.minutes} دقيقة: ${who}`; toast(m); if (!NATIVE.LocalNotifications) browserNotify('موعد قادم', m); // on Android the scheduled device notification already fires
+    liveBanner(key, new Date(e.start).getTime(), who); // counts down while the app is open
+    if (!NATIVE.LocalNotifications) browserNotify('موعد قادم', Remain.msg(e.minutes, who)); // on Android the scheduled device notification already fires
   });
 }
 document.addEventListener('click', () => {
