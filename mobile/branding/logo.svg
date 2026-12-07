@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1CB5A3"/><stop offset="1" stop-color="#0A5F58"/></linearGradient><clipPath id="lgc"><rect width="1024" height="1024" rx="228"/></clipPath><radialGradient id="lggl"><stop offset="0" stop-color="#7FF2DF" stop-opacity=".42"/><stop offset="1" stop-color="#7FF2DF" stop-opacity="0"/></radialGradient></defs>
+<rect width="1024" height="1024" rx="228" fill="url(#lg)"/><g clip-path="url(#lgc)"><circle cx="800" cy="170" r="470" fill="url(#lggl)"/></g>
+  <rect x="272" y="520" width="480" height="270" rx="58" fill="#000" opacity=".16" transform="translate(0 14)"/>
+  <rect x="272" y="520" width="480" height="270" rx="58" fill="#FFFFFF"/>
+  <path d="M272 578a58 58 0 0 1 58-58h364a58 58 0 0 1 58 58v22H272z" fill="#CFF1EC"/>
+  <circle cx="352" cy="560" r="11" fill="#0F766E"/><circle cx="392" cy="560" r="11" fill="#0F766E" opacity=".45"/><circle cx="432" cy="560" r="11" fill="#0F766E" opacity=".45"/>
+  <rect x="345" y="638" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="435" y="638" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="615" y="638" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="345" y="711" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="435" y="711" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="525" y="711" width="64" height="48" rx="13" fill="#BFE6E0"/><rect x="615" y="711" width="64" height="48" rx="13" fill="#BFE6E0"/>
+  <g><rect x="525" y="638" width="64" height="48" rx="13" fill="#FBBF24"/>
+  <polyline points="541,662 553,674 575,650" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g>
+    <path d="M362 360V450Q512 510 662 450V360Z" fill="#CFE9E5"/>
+    <polygon points="512,222 796,332 512,442 228,332" fill="#000" opacity=".16" transform="translate(0 14)"/>
+    <polygon points="512,222 796,332 512,442 228,332" fill="#FFFFFF"/>
+    <polygon points="512,222 796,332 512,332 228,332" fill="#E9F8F5" opacity=".0"/>
+    <circle cx="512" cy="332" r="17" fill="#0F766E"/>
+    <path d="M512 332L752 340" fill="none" stroke="#FBBF24" stroke-width="9" stroke-linecap="round"/>
+    <g><path d="M752 340V424" fill="none" stroke="#FBBF24" stroke-width="9" stroke-linecap="round"/>
+    <rect x="738" y="420" width="28" height="44" rx="12" fill="#FBBF24"/></g>
+  </g>
+</svg>

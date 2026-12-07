@@ -6,7 +6,10 @@ import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -194,6 +197,36 @@ public class MuallimiNativePlugin extends Plugin {
         o.put("last", p.getString("last", ""));
         o.put("error", p.getString("error", ""));
         call.resolve(o);
+    }
+
+    /** items: [{key, start (ms), lead (minutes), who}] - replaces every scheduled meeting reminder (see MeetingReminders). */
+    @PluginMethod
+    public void setMeetingReminders(PluginCall call) {
+        try {
+            JSArray items = call.getArray("items");
+            MeetingReminders.schedule(getContext(), items == null ? new JSArray() : items);
+            call.resolve();
+        } catch (Exception e) { call.reject(String.valueOf(e.getMessage()), "ERROR"); }
+    }
+
+    /** exact = the app may set exact alarms (needed for "Now – الآن" to arrive on the minute on Android 12+). */
+    @PluginMethod
+    public void reminderStatus(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("exact", MeetingReminders.canExact(getContext()));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+            }
+            call.resolve();
+        } catch (Exception e) { call.reject(String.valueOf(e.getMessage()), "ERROR"); }
     }
 
     @PluginMethod

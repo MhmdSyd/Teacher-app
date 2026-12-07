@@ -31,8 +31,20 @@ s = mf.read_text(encoding="utf-8")
 if "windowSoftInputMode" not in s:
     s, n = re.subn(r"<activity\b", '<activity android:windowSoftInputMode="adjustResize"', s, count=1)
     assert n == 1, "no <activity> in manifest"
-if "POST_NOTIFICATIONS" not in s:
-    s = s.replace("</manifest>", '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n</manifest>')
+for perm in ("POST_NOTIFICATIONS", "SCHEDULE_EXACT_ALARM", "RECEIVE_BOOT_COMPLETED"):
+    if perm not in s:
+        s = s.replace("</manifest>", f'    <uses-permission android:name="android.permission.{perm}" />\n</manifest>')
+# meeting reminders (alarm receiver + re-arm after reboot) - see native/java/MeetingReminders.java
+if "MeetingReminderReceiver" not in s:
+    assert "</application>" in s, "no </application> in manifest"
+    s = s.replace("</application>", '''    <receiver android:name=".MeetingReminderReceiver" android:exported="false" />
+        <receiver android:name=".MeetingBootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>''', 1)
 mf.write_text(s, encoding="utf-8")
 
 # 4) app/build.gradle: dependencies, fixed signing key (stable SHA-1 for Google), version

@@ -17,7 +17,7 @@
   const fail = (status, msg, code) => { throw new ApiError(status, msg, code); };
 
   /* ---------- storage (replaces SQLite) ---------- */
-  const TABLES = ['teachers', 'students', 'payments', 'events', 'event_students', 'event_exceptions', 'event_cancels', 'locations', 'settings'];
+  const TABLES = ['teachers', 'students', 'payments', 'events', 'event_students', 'event_exceptions', 'event_cancels', 'locations', 'settings', 'links'];
   const fresh = () => { const d = { seq: {}, meta: {} }; TABLES.forEach(t => d[t] = []); return d; };
   let DB;
   try { DB = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { DB = fresh(); }
@@ -41,13 +41,24 @@
     DB.meta.ver = DB_VER;
   }
   migrate();
+  // v0.07: the single "permanent link" became a list of named links. The old value is kept as the first link (once).
+  function migrateLinks() {
+    if (DB.meta.links_ver) return;
+    DB.settings.forEach(st => {
+      const u = String(st.permanent_link || '').trim();
+      if (u && !DB.links.some(l => l.teacher_id === st.teacher_id)) DB.links.push({ id: nextId('links'), teacher_id: st.teacher_id, name: 'الرابط الثابت', url: u });
+      st.permanent_link = '';
+    });
+    DB.meta.links_ver = 1;
+  }
+  function nextId(t) { return (DB.seq[t] = (DB.seq[t] || 0) + 1); }
+  migrateLinks();
 
   let snapTimer = null;
   function save() {
     localStorage.setItem(KEY, JSON.stringify(DB));
     clearTimeout(snapTimer); snapTimer = setTimeout(pushSnapshot, 2000);
   }
-  const nextId = t => (DB.seq[t] = (DB.seq[t] || 0) + 1);
   const keyRec = tid => (DB.meta.keys || {})[tid] || null;
   // encrypted snapshot of the auto-backup teacher, so the background worker can upload without the app being open.
   // Without a backup password nothing is written (and any old snapshot is deleted): plain data is never uploaded.
@@ -120,7 +131,7 @@
     const t = { id: nextId('teachers'), username, password_hash: await hashPw(password, salt), salt, name: name || username,
       subject: '', phone: '', email: '', google_sub: '', drive_ok: 0, auto_backup: 0, last_backup: '', backup_error: '' };
     DB.teachers.push(t);
-    DB.settings.push({ teacher_id: t.id, default_reminder: 15, permanent_link: '', links: [], link_seq: 0 });
+    DB.settings.push({ teacher_id: t.id, default_reminder: 15, permanent_link: '' });
     seedLocations(t.id); save();
     return t.id;
   }
@@ -244,30 +255,19 @@
     const deadline = addDays(S(c), 4);
     return today <= deadline ? out('due', c, deadline) : out('late', c, null);
   }
-  /* by number of lessons (v0.07). A student who has paid is always "paid" until the cycle logic below changes it.
-     مقدم  (prepaid) : count 0-2 -> due ; more than 2 -> late. When the count reaches the lessons of the period it resets to 0 (new cycle, unpaid).
-     مؤخر (postpaid): count 0..N-1 -> not_due ; N -> due ; more than N -> late. */
+  /* by number of lessons. A student who paid this cycle is always "paid" (payment wins immediately);
+     the counter rules below only apply to students who have NOT paid.
+     مقدم  : counter 0..2 -> مستحق الدفع, more than 2 -> متأخر. When the counter reaches the lessons of the
+             period it is reset to 0 (new cycle, unpaid again) - see processLessons.
+     مؤخر  : counter below the agreed number -> غير مستحق, exactly the number -> مستحق, above it -> متأخر. */
   const PREPAID_GRACE = 2;
   function lessonsStatus(s) {
-    const n = Math.floor(+s.lessons_per) || 8, c = +s.lesson_count || 0;
+    const n = +s.lessons_per || 8, c = +s.lesson_count || 0;
     let status;
     if (s.lessons_paid) status = 'paid';
     else if (s.pay_type === 'prepaid') status = c > PREPAID_GRACE ? 'late' : 'due';
     else status = c > n ? 'late' : c === n ? 'due' : 'not_due';
     return { status, pay_month: 'L', due_date: '', cycle_start: '' };
-  }
-  // runs whenever the lecture counter changed. Returns true if it changed the student.
-  //  - cycle finished and already paid (prepaid always; postpaid when the payment covered the running cycle) -> counter back to 0, unpaid, new cycle
-  //  - prepaid and unpaid when the period is complete -> counter back to 0 (new cycle)
-  //  - postpaid that paid a finished cycle and then lectures kept counting (advanced) -> "paid" ends, the new count decides again
-  function settleCycle(s, advanced) {
-    const per = Math.floor(+s.lessons_per) || 8, c = +s.lesson_count || 0;
-    if (s.calc !== 'lessons' || c < per) return false;
-    const pre = s.pay_type === 'prepaid';
-    const covers = s.paid_cur === undefined ? pre : !!s.paid_cur;   // data saved before v0.07: prepaid payments cover the running cycle
-    if (pre || (s.lessons_paid && covers)) { s.lesson_count = c % per; s.lessons_paid = 0; s.paid_cur = 0; return true; }
-    if (s.lessons_paid && advanced) { s.lessons_paid = 0; return true; }
-    return false;
   }
   function statusFor(s, paid, today) {
     if (s.calc === 'lessons') return lessonsStatus(s);
@@ -286,24 +286,27 @@
   // +1 to the counter of every "number of lessons" student for each lesson that has finished in the calendar
   function processLessons(tid, now = new Date()) {
     const nowS = isoMin(now); let changed = false;
-    for (const s of DB.students) if (s.teacher_id === tid && s.calc === 'lessons' && settleCycle(s, false)) changed = true; // e.g. data saved with the counter already at the period total
     for (const s of DB.students) {
       if (s.teacher_id !== tid || s.calc !== 'lessons') continue;
       if (!s.counted_until) { s.counted_until = nowS; changed = true; continue; }
       if (s.counted_until >= nowS) continue;
       const evs = eventsBetween(tid, addDays(parseDT(s.counted_until), -1), now);
-      let n = 0;
+      const n0 = +s.lessons_per || 8;
       for (const e of evs) {
         if (e.kind !== 'lecture' || !DB.event_students.some(x => x.event_id === e.id && x.student_id === s.id)) continue;
         const end = isoMin(new Date(parseDT(e.start).getTime() + e.duration * 60000));
         if (end > s.counted_until && end <= nowS) {
           const key = occKey(e.id, e.start.slice(0, 10));
-          if (e.cancelled) s.skipped_keys = keep([...(s.skipped_keys || []), key]); // cancelled: does not count
-          else { n++; s.counted_keys = keep([...(s.counted_keys || []), key]); }
+          if (e.cancelled) { s.skipped_keys = keep([...(s.skipped_keys || []), key]); continue; } // cancelled: does not count
+          s.counted_keys = keep([...(s.counted_keys || []), key]);
+          s.lesson_count = (+s.lesson_count || 0) + 1;
+          if (s.pay_type === 'prepaid' && s.lesson_count >= n0) {
+            // prepaid: the period is over -> counter back to 0, a new (unpaid) payment cycle starts
+            s.lesson_count = 0; s.lessons_paid = 0; s.counted_keys = [];
+          } else if (s.lesson_count >= n0) s.lessons_paid = 0; // postpaid: the next payment is now due again
         }
       }
-      s.lesson_count = (+s.lesson_count || 0) + n; s.counted_until = nowS; changed = true;
-      settleCycle(s, n > 0);
+      s.counted_until = nowS; changed = true;
     }
     if (changed) save();
   }
@@ -329,11 +332,12 @@
       lesson_count: calc === 'lessons' ? Math.floor(+d.lesson_count || 0) : 0 };
   };
   // derives the payment cycles from the date the teacher entered; "last payment" is stored as a real (initial) payment
-  function setupStudent(s, changed = true) {
+  function setupStudent(s) {
     DB.payments = DB.payments.filter(p => !(p.student_id === s.id && p.source === 'initial'));
     if (s.calc === 'lessons') {
       if (!s.counted_until) s.counted_until = isoMin(new Date());
-      s.lessons_paid = s.lessons_paid || 0; settleCycle(s, changed);
+      if (s.pay_type === 'prepaid' && s.lesson_count >= s.lessons_per) { s.lesson_count = 0; s.counted_keys = []; s.lessons_paid = 0; } // a full period typed in = new cycle
+      else s.lessons_paid = s.lesson_count >= s.lessons_per ? 0 : (s.lessons_paid || 0);
       return;
     }
     const A = parseDate(s.anchor_date); let initial = null;
@@ -444,7 +448,7 @@
       const s = DB.students.find(y => y.id === x.student_id);
       if (!s || s.calc !== 'lessons' || !(s[from] || []).includes(key)) continue;
       s[from] = s[from].filter(k => k !== key); s[to] = keep([...(s[to] || []), key]);
-      s.lesson_count = Math.max(0, (+s.lesson_count || 0) + (on ? -1 : 1)); settleCycle(s, true);
+      s.lesson_count = Math.max(0, (+s.lesson_count || 0) + (on ? -1 : 1));
     }
   }
   function setCancel(tid, eid, day, on) {
@@ -475,49 +479,31 @@
     return n;
   }
 
-  /* ---------- settings / notifications / locations ---------- */
-  /* fixed meeting links (v0.07): many per teacher, each with a name + URL.
-     `permanent_link` is kept equal to the first link so data/backups made by older versions keep working. */
-  const MAX_LINKS = 30;
-  function settingsRow(tid) {
-    let r = DB.settings.find(x => x.teacher_id === tid);
-    if (!r) { r = { teacher_id: tid, default_reminder: 15, permanent_link: '' }; DB.settings.push(r); }
-    if (!Array.isArray(r.links)) r.links = r.permanent_link ? [{ id: 1, name: 'رابط الاجتماع', url: r.permanent_link }] : []; // old single link -> first entry
-    r.link_seq = Math.max(r.link_seq || 0, ...r.links.map(l => l.id), 0);
-    return r;
-  }
-  const syncPerm = r => { r.permanent_link = r.links.length ? r.links[0].url : ''; };
-  function cleanLink(d) {
-    const name = String((d && d.name) || '').trim().slice(0, 60);
-    let url = String((d && d.url) || '').trim();
+  /* ---------- fixed meeting links (several, each with a name) ---------- */
+  const cleanUrl = u => { u = String(u || '').trim(); return u && !/^[a-z][a-z0-9+.-]*:/i.test(u) ? 'https://' + u : u; };
+  function checkLink(d, tid, exceptId) {
+    const name = String((d && d.name) || '').trim(), url = cleanUrl(d && d.url);
     if (!name) fail(400, 'اسم الرابط مطلوب');
-    if (!url) fail(400, 'الرابط مطلوب');
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = 'https://' + url;     // "meet.google.com/abc" -> https://meet.google.com/abc
-    if (!/^https?:\/\/[^\s\/.]+\.[^\s]+$/i.test(url) && !/^https?:\/\/localhost(:\d+)?(\/\S*)?$/i.test(url)) fail(400, 'الرابط غير صحيح (مثال: https://meet.google.com/abc-defg-hij)');
+    if (name.length > 60) fail(400, 'اسم الرابط 60 حرفاً كحد أقصى');
+    if (!/^https?:\/\/\S+$/i.test(url) || url.length > 500) fail(400, 'الرابط غير صحيح، يجب أن يبدأ بـ https://');
+    if (DB.links.some(l => l.teacher_id === tid && l.name === name && l.id !== exceptId)) fail(400, 'يوجد رابط بنفس الاسم');
     return { name, url };
   }
-  const getLinks = tid => settingsRow(tid).links.map(l => ({ id: l.id, name: l.name, url: l.url }));
-  function addLink(tid, d) {
-    const r = settingsRow(tid), v = cleanLink(d);
-    if (r.links.length >= MAX_LINKS) fail(400, `الحد الأقصى ${MAX_LINKS} رابطاً`);
-    r.links.push({ id: ++r.link_seq, ...v }); syncPerm(r); return { ok: true, id: r.link_seq };
-  }
-  function editLink(tid, id, d) {
-    const r = settingsRow(tid), l = r.links.find(x => x.id === id), v = cleanLink(d);
-    if (!l) fail(404, 'الرابط غير موجود');
-    Object.assign(l, v); syncPerm(r); return { ok: true };
-  }
-  function delLink(tid, id) { const r = settingsRow(tid); r.links = r.links.filter(x => x.id !== id); syncPerm(r); return { ok: true }; }
-  const getSettings = tid => { const r = settingsRow(tid); return { default_reminder: r.default_reminder, permanent_link: r.permanent_link, links: getLinks(tid) }; };
-  function putSettings(tid, d) { // links are changed only through /links
-    const r = settingsRow(tid); r.default_reminder = +d.default_reminder;
+  const linksOf = tid => DB.links.filter(l => l.teacher_id === tid).sort((a, b) => a.id - b.id).map(l => ({ id: l.id, name: l.name, url: l.url }));
+
+  /* ---------- settings / notifications / locations ---------- */
+  const getSettings = tid => { const r = DB.settings.find(s => s.teacher_id === tid); return r ? { default_reminder: r.default_reminder, permanent_link: r.permanent_link } : { default_reminder: 15, permanent_link: '' }; };
+  function putSettings(tid, d) {
+    const r = DB.settings.find(s => s.teacher_id === tid), v = { default_reminder: +d.default_reminder, permanent_link: d.permanent_link || '' };
+    if (r) Object.assign(r, v); else DB.settings.push({ teacher_id: tid, ...v });
     return { ok: true };
   }
+  // upcoming = lectures whose reminder window is open (up to 2 hours ahead) plus the ones that started in the last 2 minutes ("Now")
   function notifications(tid) {
     const studs = studentsWithStatus(tid), now = new Date(), upcoming = [];
-    const evs = eventsOut(eventsBetween(tid, now, new Date(now.getTime() + 2 * 3600e3)).filter(e => e.reminder > 0 && !e.cancelled));
+    const evs = eventsOut(eventsBetween(tid, new Date(now.getTime() - 2 * 60000), new Date(now.getTime() + 3 * 3600e3)).filter(e => e.reminder > 0 && !e.cancelled));
     for (const e of evs) {
-      const mins = Math.floor((parseDT(e.start) - now) / 60000);
+      const mins = Math.ceil((parseDT(e.start) - now) / 60000);
       if (mins <= e.reminder) upcoming.push({ ...e, minutes: mins });
     }
     return { late: studs.filter(s => s.status === 'late'), due: studs.filter(s => s.status === 'due'), upcoming };
@@ -535,8 +521,9 @@
     return {
       version: 2, exported_at: isoMin(new Date()).replace(/T(\d\d:\d\d)$/, 'T$1:00'),
       profile: { name: t.name, subject: t.subject, phone: t.phone },
-      settings: DB.settings.filter(s => s.teacher_id === tid).map(s => ({ default_reminder: s.default_reminder, permanent_link: s.permanent_link, links: settingsRow(tid).links.map(l => ({ name: l.name, url: l.url })) })),
+      settings: DB.settings.filter(s => s.teacher_id === tid).map(s => ({ default_reminder: s.default_reminder, permanent_link: s.permanent_link })),
       locations: DB.locations.filter(l => l.teacher_id === tid).sort((a, b) => a.id - b.id).map(l => l.name),
+      links: linksOf(tid).map(l => ({ name: l.name, url: l.url })),
       students: mine.map(s => ({ ...s })),
       payments: DB.payments.filter(p => mine.some(s => s.id === p.student_id)).map(p => ({ student_id: p.student_id, month: p.month, amount: p.amount, paid_date: p.paid_date, lessons: p.lessons || 0, source: p.source || '' })),
       events
@@ -576,12 +563,16 @@
       }
       (d.locations || []).forEach(n => { if (!DB.locations.some(l => l.teacher_id === tid && l.name === n)) DB.locations.push({ id: nextId('locations'), teacher_id: tid, name: n }); });
       const st = (d.settings || [])[0];
-      if (st) {
-        putSettings(tid, st);
-        const r = settingsRow(tid); r.links = []; r.link_seq = 0;       // restore the saved links (v1/v2 backups only have the single permanent_link)
-        const list = Array.isArray(st.links) ? st.links : (st.permanent_link ? [{ name: 'رابط الاجتماع', url: st.permanent_link }] : []);
-        list.forEach(l => { try { addLink(tid, l); } catch { /* skip an invalid entry */ } });
-      }
+      if (st) putSettings(tid, st);
+      // links: new backups carry a list; older ones carry the single permanent link (kept as the first link)
+      DB.links = DB.links.filter(l => l.teacher_id !== tid);
+      const addLink = (name, url) => {
+        name = String(name || '').trim().slice(0, 60); url = cleanUrl(url);
+        if (name && /^https?:\/\/\S+$/i.test(url) && !DB.links.some(l => l.teacher_id === tid && l.name === name)) DB.links.push({ id: nextId('links'), teacher_id: tid, name, url });
+      };
+      if (Array.isArray(d.links)) d.links.forEach(l => addLink(l && l.name, l && l.url));
+      else if (st && st.permanent_link) addLink('الرابط الثابت', st.permanent_link);
+      const sRow = DB.settings.find(x => x.teacher_id === tid); if (sRow) sRow.permanent_link = '';
       const pr = d.profile || {}, t = DB.teachers.find(x => x.id === tid);
       if (pr.name) { t.name = pr.name; t.subject = pr.subject || ''; t.phone = pr.phone || ''; }
     } catch (e) { DB = JSON.parse(snapshot); throw e; }
@@ -647,10 +638,10 @@
   });
   route('PUT', '/students/(?<id>\\d+)', c => {
     const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); checkStudent(c.body);
-    const st = DB.students.find(s => s.id === sid), wasLessons = st.calc === 'lessons', oldCount = st.lesson_count;
+    const st = DB.students.find(s => s.id === sid), wasLessons = st.calc === 'lessons';
     Object.assign(st, studentFields(c.body));
     if (st.calc === 'lessons' && !wasLessons) st.counted_until = isoMin(new Date());
-    setupStudent(st, !wasLessons || st.lesson_count !== oldCount); save(); return { ok: true };
+    setupStudent(st); save(); return { ok: true };
   });
   route('DELETE', '/students/(?<id>\\d+)', c => { const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); delStudent(sid); save(); return { ok: true }; });
   route('POST', '/students/(?<id>\\d+)/pay', c => {
@@ -658,15 +649,12 @@
     const s = studentsWithStatus(t.id, sid)[0];
     if (s.status === 'paid') fail(400, 'تم الدفع بالفعل');
     const amount = c.body && c.body.amount != null ? +c.body.amount : s.fee;
-    if (s.calc === 'lessons') { // the payment covers one cycle: take it off the counter, keep the remainder for the next cycle
+    if (s.calc === 'lessons') { // status becomes "paid" immediately, whatever the counter says
       const st = DB.students.find(x => x.id === sid), id = nextId('payments');
       DB.payments.push({ id, student_id: sid, month: 'L' + id, amount, paid_date: isoDate(new Date()), lessons: st.lessons_per, source: '' });
-      // the student becomes "paid" at once. The payment history is only ever added to.
-      // prepaid: pays for the cycle that is starting/running.  postpaid: pays a finished cycle (counter - N carries on) or, if paid early, the running one.
-      const cnt = +st.lesson_count || 0, per = Math.floor(+st.lessons_per) || 8;
-      if (st.pay_type === 'prepaid') { st.lesson_count = cnt >= per ? cnt - per : cnt; st.paid_cur = 1; }
-      else if (cnt >= per) { st.lesson_count = cnt - per; st.paid_cur = 0; }
-      else st.paid_cur = 1;
+      // postpaid: the payment covers one cycle -> take it off the counter, keep the remainder for the next cycle.
+      // prepaid: the counter is the position inside the current cycle, so it stays; it resets by itself at the end of the period.
+      if (st.pay_type !== 'prepaid') st.lesson_count = Math.max(0, (+st.lesson_count || 0) - st.lessons_per);
       st.lessons_paid = 1;
     } else if (!DB.payments.some(p => p.student_id === sid && p.month === s.pay_month))
       DB.payments.push({ id: nextId('payments'), student_id: sid, month: s.pay_month, amount, paid_date: isoDate(new Date()), source: '' });
@@ -691,10 +679,6 @@
   // settings, notifications, locations
   route('GET', '/settings', c => getSettings(current(c).id));
   route('PUT', '/settings', c => { const r = putSettings(current(c).id, c.body); save(); return r; });
-  route('GET', '/links', c => getLinks(current(c).id));
-  route('POST', '/links', c => { const r = addLink(current(c).id, c.body); save(); return r; });
-  route('PUT', '/links/(?<id>\\d+)', c => { const r = editLink(current(c).id, J(c, 'id'), c.body); save(); return r; });
-  route('DELETE', '/links/(?<id>\\d+)', c => { const r = delLink(current(c).id, J(c, 'id')); save(); return r; });
   route('GET', '/notifications', c => notifications(current(c).id));
   route('GET', '/locations', c => DB.locations.filter(l => l.teacher_id === current(c).id).sort((a, b) => a.id - b.id).map(l => ({ id: l.id, name: l.name })));
   route('POST', '/locations', c => {
@@ -712,6 +696,18 @@
     l.name = n; save(); return { ok: true };
   });
   route('DELETE', '/locations/(?<id>\\d+)', c => { const t = current(c); DB.locations = DB.locations.filter(l => !(l.id === J(c, 'id') && l.teacher_id === t.id)); save(); return { ok: true }; });
+  // fixed meeting links
+  route('GET', '/links', c => linksOf(current(c).id));
+  route('POST', '/links', c => {
+    const t = current(c), v = checkLink(c.body, t.id);
+    DB.links.push({ id: nextId('links'), teacher_id: t.id, ...v }); save(); return { ok: true };
+  });
+  route('PUT', '/links/(?<id>\\d+)', c => {
+    const t = current(c), l = DB.links.find(x => x.id === J(c, 'id') && x.teacher_id === t.id);
+    if (!l) fail(404, 'الرابط غير موجود');
+    Object.assign(l, checkLink(c.body, t.id, l.id)); save(); return { ok: true };
+  });
+  route('DELETE', '/links/(?<id>\\d+)', c => { const t = current(c); DB.links = DB.links.filter(l => !(l.id === J(c, 'id') && l.teacher_id === t.id)); save(); return { ok: true }; });
   // backup
   route('GET', '/backup/status', async c => {
     const t = current(c); await syncWorkerStatus();
@@ -781,5 +777,5 @@
     save();
   })();
 
-  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, statusFor, monthlyStatus, processLessons, lessonsStatus, settleCycle, eventsBetween, expand, encryptWith, decryptEnvelope, deriveRaw, b64 } };
+  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, statusFor, monthlyStatus, processLessons, eventsBetween, expand, encryptWith, decryptEnvelope, deriveRaw, b64 } };
 })();

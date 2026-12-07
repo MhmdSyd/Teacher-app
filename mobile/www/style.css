@@ -28,42 +28,35 @@ textarea.i{padding:8px 12px;min-height:70px}
 .h .ch{background:#fff;color:var(--ink);border-color:#fff}
 .h .ch.ghost{background:none;color:#fff;border-color:#9FD3CD}
 .m{position:absolute;inset:0;background:rgba(10,30,28,.55);display:flex;align-items:center;justify-content:center;padding:24px;z-index:20}
-.m .c{width:100%;padding:20px;gap:12px}
+.m .c{width:100%;padding:20px;gap:12px;max-height:85%;overflow:auto}
 .bk{background:none;border:0;color:#fff;font:600 15px Cairo,Tahoma,sans-serif;cursor:pointer}
 .link{background:none;border:0;color:var(--pri);font:600 14px Cairo,Tahoma,sans-serif;cursor:pointer;padding:6px 0;text-align:start}
 .err{color:var(--red);font-size:14px;min-height:0}
 .empty{align-items:center;padding:36px 16px;text-align:center}
 .wrap{display:flex;gap:8px;flex-wrap:wrap}
 .tap{cursor:pointer}
-.logo{align-self:center;width:112px;height:112px;border-radius:28px;cursor:pointer;-webkit-tap-highlight-color:transparent;filter:drop-shadow(0 10px 18px rgba(15,118,110,.35));animation:lgIn .6s cubic-bezier(.2,.9,.3,1.2) both,lgFloat 4.5s ease-in-out .6s infinite}
-.logo svg{width:100%;height:100%;display:block}
-.logo .cap,.logo .tassel,.logo .spark,.logo .book{transform-box:view-box}
-.logo .tassel{animation:lgSwing 3s ease-in-out infinite}
-.logo .spark{animation:lgTwinkle 2.4s ease-in-out infinite}
-.logo .cap{transform-origin:512px 466px}
-.logo.toss .cap{animation:lgToss .7s cubic-bezier(.3,.7,.4,1)}
-.logo.toss .tassel{animation:lgSwing .7s ease-in-out 2}
-@keyframes lgIn{from{opacity:0;transform:scale(.6) rotate(-8deg)}to{opacity:1;transform:none}}
-@keyframes lgFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
-@keyframes lgSwing{0%,100%{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}
-@keyframes lgTwinkle{0%,100%{opacity:.35;transform:scale(.7)}50%{opacity:1;transform:scale(1.1)}}
-@keyframes lgToss{0%{transform:translateY(0) rotate(0)}40%{transform:translateY(-70px) rotate(-14deg)}70%{transform:translateY(8px) rotate(4deg)}100%{transform:translateY(0) rotate(0)}}
-@media (prefers-reduced-motion:reduce){.logo,.logo .tassel,.logo .spark,.logo.toss .cap{animation:none}}
+.logo{align-self:center;width:96px;height:96px;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-tap-highlight-color:transparent;filter:drop-shadow(0 8px 16px rgba(15,118,110,.35));animation:lfloat 4.5s ease-in-out infinite}
+.logo svg{display:block;overflow:visible}
+.logo .tassel{transform-origin:752px 340px;animation:lswing 3.2s ease-in-out infinite}
+.logo .gold{transform-box:fill-box;transform-origin:center;animation:lpulse 2.6s ease-in-out infinite}
+.logo.pop svg{animation:lpop .55s ease}
+@keyframes lfloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+@keyframes lswing{0%,100%{transform:rotate(7deg)}50%{transform:rotate(-7deg)}}
+@keyframes lpulse{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
+@keyframes lpop{0%{transform:scale(1) rotate(0)}30%{transform:scale(.86) rotate(-4deg)}65%{transform:scale(1.1) rotate(3deg)}100%{transform:scale(1) rotate(0)}}
+@media (prefers-reduced-motion:reduce){.logo,.logo *,.logo.pop svg{animation:none!important}}
 .seg{display:flex;background:#E3ECEA;border-radius:12px;padding:4px;gap:4px}
 .seg>*{background:none;color:var(--ink);cursor:pointer;flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:10px;font-weight:700;border:0;font-family:inherit;font-size:16px}
 .seg .act{background:var(--pri);color:#fff}
 .seg [disabled]{background:none;color:#8AA09D;cursor:not-allowed}
 .gbtn{display:flex;align-items:center;justify-content:center;gap:10px;background:#fff;color:#14302D;border:1.5px solid var(--bd);border-radius:12px;min-height:50px;font:700 16px Cairo,Tahoma,sans-serif;cursor:pointer}
 .gbtn:hover{background:#f0f5f4}
-/* in-app notifications: small floating pills at the bottom, centered, just above the bottom bar (--nav-h is set by app.js) */
-#toasts{position:fixed;bottom:calc(var(--nav-h,0px) + 10px);left:0;right:0;z-index:99;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 12px}
-.toast{background:rgba(20,48,45,.5);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.35);padding:6px 14px;border-radius:99px;max-width:min(340px,88vw);width:max-content;border:1px solid rgba(255,255,255,.28);font-weight:600;font-size:13px;line-height:1.5;text-align:center;box-shadow:0 2px 10px rgba(0,0,0,.12);animation:toastIn .18s ease-out}
-.toast::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#5EEAD4;margin-inline-end:8px;vertical-align:middle}
-.toast.warn::before{background:#F87171}.toast.ok::before{background:#4ADE80}.toast.live::before{background:#FBBF24}
-.toast.live{pointer-events:auto;cursor:pointer}
-.toast.live.now{background:rgba(180,83,9,.55)}
-@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.toast{animation:none}}
+/* in-app messages: small, floating, centered, just above the bottom bar (--tb is set by app.js), ~50% transparent */
+#toasts{position:fixed;bottom:var(--tb,76px);left:0;right:0;z-index:99;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+.toast{background:rgba(0,0,0,.5);color:#fff;padding:6px 14px;border-radius:14px;max-width:min(320px,84vw);border-right:3px solid var(--pri);font-weight:600;font-size:13px;line-height:1.5;text-align:center;
+  text-shadow:0 1px 2px rgba(0,0,0,.35);box-shadow:0 2px 10px rgba(0,0,0,.14);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);animation:tin .18s ease-out}
+.toast.warn{border-right-color:#F87171}.toast.ok{border-right-color:#4ADE80}
+@keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 :focus-visible{outline:3px solid #7CC4BC;outline-offset:2px}
 /* daily calendar */
 .cal{flex:1 1 0;min-height:0;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:14px}

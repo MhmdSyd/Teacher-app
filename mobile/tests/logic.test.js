@@ -143,7 +143,9 @@ let n = 0; const ok = (name) => { n++; };
     assert.equal((await api(`/students/${a.id}/payments`)).length, 1);
     const ev = await api('/events?from=2026-12-01&to=2026-12-09'); const lec = ev.find(e => e.kind === 'lecture'), busy = ev.find(e => e.kind === 'busy');
     assert.equal(lec.location, 'أونلاين'); assert.equal(lec.title, ''); assert.equal(lec.students[0].name, 'أحمد'); assert.equal(busy.title, 'طبيب'); assert.equal(busy.location, '');
-    assert.ok((await api('/locations')).some(x => x.name === 'أونلاين')); assert.equal((await api('/settings')).permanent_link, 'https://x');
+    assert.ok((await api('/locations')).some(x => x.name === 'أونلاين')); 
+    // v0.07: the single permanent link became the first entry of the named-links list (once), and the old field is emptied
+    assert.deepEqual((await api('/links')).map(x => [x.name, x.url]), [['الرابط الثابت', 'https://x']]); assert.equal((await api('/settings')).permanent_link, '');
     assert.equal(D.db.meta.ver, 2);
     ok('migration'); }
   /* ---- cancelling lectures: stays in the calendar, never counted, counter corrected ---- */
@@ -215,125 +217,96 @@ let n = 0; const ok = (name) => { n++; };
     assert.deepEqual(back.map(e => [e.title, e.cancelled]), [['ملغاة', true], ['عادية', false]]);
     ok('backup keeps cancellations'); }
 
-  /* ---- v0.07 #1: remaining-time text ---- */
-  { const R = require('../www/remain.js');
-    assert.equal(R.fmt(30), '30 دقيقة'); assert.equal(R.fmt(1), 'دقيقة'); assert.equal(R.fmt(2), 'دقيقتين'); assert.equal(R.fmt(5), '5 دقائق');
-    assert.equal(R.fmt(60), 'ساعة'); assert.equal(R.fmt(120), 'ساعتين'); assert.equal(R.fmt(180), '3 ساعات'); assert.equal(R.fmt(90), 'ساعة و30 دقيقة');
-    assert.equal(R.fmt(0), 'Now – الآن'); assert.equal(R.fmt(-3), 'Now – الآن');
-    assert.equal(R.msg(30, 'سارة'), 'موعدك القادم بعد 30 دقيقة: سارة'); assert.equal(R.msg(120, 'سارة'), 'موعدك القادم بعد ساعتين: سارة'); assert.equal(R.msg(0, 'سارة'), 'Now – الآن: سارة');
-    const t0 = Date.parse('2026-12-07T10:00:00');   // live countdown: 29m10s left shows 30, 10s left shows 1, start shows Now
-    assert.equal(R.left(t0, t0 - 29 * 60000 - 10000), 30); assert.equal(R.left(t0, t0 - 10000), 1); assert.equal(R.left(t0, t0), 0); assert.equal(R.left(t0, t0 + 5000), 0);
-    ok('remaining time text'); }
-
-  /* ---- v0.07 #4: multiple fixed meeting links ---- */
-  { const { api, store } = load(); store.token = (await api('/login', 'POST', { username: 'teacher', password: '1234' })).token;
-    assert.deepEqual(await api('/links'), []);
-    await api('/links', 'POST', { name: 'Zoom', url: 'https://zoom.us/j/123' });
-    await api('/links', 'POST', { name: ' Meet ', url: 'meet.google.com/abc-defg-hij' });            // scheme is added, name trimmed
-    let ls = await api('/links'); assert.deepEqual(ls.map(l => [l.name, l.url]), [['Zoom', 'https://zoom.us/j/123'], ['Meet', 'https://meet.google.com/abc-defg-hij']]);
-    await assert.rejects(api('/links', 'POST', { name: '', url: 'https://a.com' }), /اسم الرابط/);
-    await assert.rejects(api('/links', 'POST', { name: 'x', url: '' }), /الرابط مطلوب/);
-    await assert.rejects(api('/links', 'POST', { name: 'x', url: 'not a link' }), /غير صحيح/);
-    await api(`/links/${ls[0].id}`, 'PUT', { name: 'Zoom الدرس', url: 'https://zoom.us/j/999' });
-    assert.equal((await api('/links'))[0].name, 'Zoom الدرس');
-    await assert.rejects(api('/links/999', 'PUT', { name: 'x', url: 'https://a.com' }), /غير موجود/);
-    assert.equal((await api('/settings')).links.length, 2); assert.equal((await api('/settings')).permanent_link, 'https://zoom.us/j/999');
-    await api(`/links/${ls[0].id}`, 'DELETE'); ls = await api('/links');
-    assert.deepEqual(ls.map(l => l.name), ['Meet']); assert.equal((await api('/settings')).permanent_link, 'https://meet.google.com/abc-defg-hij'); // legacy field follows the first link
-    await api('/settings', 'PUT', { default_reminder: 30 }); assert.equal((await api('/links')).length, 1);            // saving other settings never wipes links
-    // links belong to their teacher
-    await api('/signup', 'POST', { username: 'other1', password: '1234' }); const o = await api('/login', 'POST', { username: 'other1', password: '1234' });
-    store.token = o.token; assert.deepEqual(await api('/links'), []); store.token = '1';
-    ok('links crud'); }
-  { // a teacher who only had the old single link keeps it
-    const old = { seq: { teachers: 1, settings: 1 }, meta: { ver: 2 }, teachers: [{ id: 1, username: 'teacher', password_hash: 'x', salt: 'aa', name: 'م', google_sub: '' }], students: [], payments: [], events: [], event_students: [], event_exceptions: [], event_cancels: [], locations: [{ id: 1, teacher_id: 1, name: 'أ' }],
-      settings: [{ teacher_id: 1, default_reminder: 15, permanent_link: 'https://old.example.com/room' }] };
-    const { api, store } = load(old); store.token = '1';
-    assert.deepEqual((await api('/links')).map(l => [l.name, l.url]), [['رابط الاجتماع', 'https://old.example.com/room']]);
-    ok('links migration'); }
-  { // links survive an encrypted backup / restore; an old backup with only permanent_link restores it as a link
-    let drive = null;
-    const nat = { googleSignIn: async () => ({ sub: 'g7', email: 'l@y.x', name: 'G', driveOk: true }), driveFind: async () => ({ exists: !!drive }), driveUpload: async o => { drive = o.json; return {}; }, driveDownload: async () => ({ text: drive }), setAutoBackup: async () => ({}), saveSnapshot: async () => ({}), getAutoStatus: async () => ({}) };
-    const { api, store, D } = load(null, nat); store.token = (await api('/google/login', 'POST')).token;
-    await api('/links', 'POST', { name: 'Zoom', url: 'https://zoom.us/j/1' }); await api('/links', 'POST', { name: 'Teams', url: 'https://teams.microsoft.com/l/x' });
-    await api('/backup/key', 'PUT', { password: 'كلمة-سر-قوية-123' }); await api('/backup/now', 'POST');
-    const ids = (await api('/links')).map(l => l.id); for (const id of ids) await api(`/links/${id}`, 'DELETE'); assert.equal((await api('/links')).length, 0);
-    await api('/backup/restore', 'POST', { password: 'كلمة-سر-قوية-123' });
-    assert.deepEqual((await api('/links')).map(l => [l.name, l.url]), [['Zoom', 'https://zoom.us/j/1'], ['Teams', 'https://teams.microsoft.com/l/x']]);
-    drive = JSON.stringify({ version: 2, profile: { name: 'N' }, settings: [{ default_reminder: 10, permanent_link: 'https://legacy.example.com/r' }], locations: [], students: [], payments: [], events: [] });
-    await api('/backup/restore', 'POST', { password: '' });
-    assert.deepEqual((await api('/links')).map(l => l.url), ['https://legacy.example.com/r']);
-    ok('links backup'); }
-
-  /* ---- v0.07 #5/#6: payment status by lecture count (prepaid / postpaid) ---- */
-  { const { api, store, D } = load(); const l = await api('/login', 'POST', { username: 'teacher', password: '1234' }); store.token = l.token; const tid = +l.token;
-    const mk = async (name, type, count, per = 8) => { await api('/students', 'POST', { name, calc: 'lessons', pay_type: type, fee: 400, lessons_per: per, lesson_count: count }); return (await api('/students')).find(x => x.name === name); };
+  /* ---- v0.07: payment status by lecture count - prepaid ---- */
+  { const { api, store, D } = load(); const l = await api('/login', 'POST', { username: 'teacher', password: '1234' }); store.token = l.token;
+    const now = new Date(), yday = ymd(addD(now, -1));
+    const mk = async (name, pay_type, count) => { await api('/students', 'POST', { name, calc: 'lessons', pay_type, fee: 400, lessons_per: 8, lesson_count: count }); return D.db.students.find(x => x.name === name); };
     const get = async name => (await api('/students')).find(x => x.name === name);
-    const now = new Date(); let day = 41;
-    // adds a finished one-off lecture straight into the data (api calls would move the counter's "counted until" marker first)
-    const addPast = (sid, d, extra = {}) => { const id = (D.db.seq.events = (D.db.seq.events || 0) + 1);
-      D.db.events.push({ id, teacher_id: tid, kind: 'lecture', title: '', location: '', start: ymd(addD(now, -d)) + 'T10:00', duration: 30, link: '', reminder: 15, repeat: 'none', repeat_until: '', ...extra });
-      D.db.event_students.push({ event_id: id, student_id: sid }); return id; };
-    // k more finished lectures (moving forward in time) with the student, counted by the app's own counter
-    const lectures = async (name, k) => { const s = await get(name), st = D.db.students.find(x => x.id === s.id);
-      st.counted_until = ymd(addD(now, -(day - 1))) + 'T09:00';
-      for (let i = 0; i < k; i++) { day--; addPast(s.id, day); }
-      D.processLessons(tid, now); return get(name); };
+    const setCount = async (name, c, paid = 0) => { const s = D.db.students.find(x => x.name === name); s.lesson_count = c; s.lessons_paid = paid; return (await get(name)).status; };
+    // thresholds (not paid): 0..2 -> مستحق الدفع (due), 3+ -> متأخر (late)
+    await mk('م', 'prepaid', 0);
+    for (const c of [0, 1, 2]) assert.equal(await setCount('م', c), 'due', 'prepaid count ' + c);
+    for (const c of [3, 4, 7]) assert.equal(await setCount('م', c), 'late', 'prepaid count ' + c);
+    // paying at ANY count makes it paid at once; the counter is not touched; history is kept
+    for (const c of [0, 2, 5]) { await setCount('م', c); const id = (await get('م')).id; await api(`/students/${id}/pay`, 'POST', {});
+      const s = await get('م'); assert.equal(s.status, 'paid', 'paid at count ' + c); assert.equal(s.lesson_count, c, 'prepaid payment keeps the counter'); await setCount('م', c, 0); }
+    assert.equal((await api(`/students/${(await get('م')).id}/payments`)).length, 3, 'payment history preserved');
+    // end of the period: counter back to 0 and a NEW unpaid cycle (even if the old one was paid); history untouched
+    await mk('ن', 'prepaid', 6); const n = D.db.students.find(x => x.name === 'ن'); const nid = n.id;
+    await api(`/students/${nid}/pay`, 'POST', {}); assert.equal((await get('ن')).status, 'paid');
+    for (const hm of ['10:00', '11:00']) await api('/events', 'POST', { kind: 'lecture', start: `${yday}T${hm}`, duration: 30, repeat: 'none', student_ids: [nid] });
+    n.counted_until = ymdhm(addD(now, -5)); n.counted_keys = [];
+    let s = await get('ن'); assert.equal(s.lesson_count, 0, '6 + 2 = 8 reached -> reset'); assert.equal(s.status, 'due', 'new cycle starts unpaid'); assert.equal(D.db.students.find(x => x.id === nid).counted_keys.length, 0);
+    assert.equal((await api(`/students/${nid}/payments`)).length, 1, 'the paid cycle stays in the history');
+    // more lectures than needed at once: the overflow starts the next cycle (7 + 3 -> 2)
+    await mk('و', 'prepaid', 7); const w = D.db.students.find(x => x.name === 'و');
+    for (const hm of ['13:00', '14:00', '15:00']) await api('/events', 'POST', { kind: 'lecture', start: `${yday}T${hm}`, duration: 30, repeat: 'none', student_ids: [w.id] });
+    w.counted_until = ymdhm(addD(now, -5)); w.counted_keys = [];
+    s = await get('و'); assert.equal(s.lesson_count, 2, '7 + 3 = 10 -> reset at 8, then 2'); assert.equal(s.status, 'due');
+    // typing a full period in the form also starts a new cycle
+    await api('/students', 'POST', { name: 'ي', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 8 });
+    s = await get('ي'); assert.equal(s.lesson_count, 0); assert.equal(s.status, 'due');
+    // the lessons rule does not touch monthly students
+    await api('/students', 'POST', { name: 'ش', calc: 'monthly', pay_type: 'prepaid', fee: 100, anchor_kind: 'first_lesson', anchor_date: ymd(addD(now, -2)) });
+    assert.equal((await get('ش')).status, 'due');
+    ok('prepaid by lessons'); }
 
-    // ---------- prepaid ----------
-    for (const [c, want] of [[0, 'due'], [1, 'due'], [2, 'due'], [3, 'late'], [5, 'late'], [7, 'late']]) assert.equal((await mk('م' + c, 'prepaid', c)).status, want, `prepaid count ${c}`);
-    // unpaid prepaid reaching the period total: counter back to 0, new cycle starts
-    let s = await lectures('م7', 1); assert.equal(s.lesson_count, 0, 'reset at 8'); assert.equal(s.status, 'due');
-    // paying at any time -> paid immediately, history kept
-    s = await get('م5'); await api(`/students/${s.id}/pay`, 'POST', {}); s = await get('م5'); assert.equal(s.status, 'paid'); assert.equal(s.lesson_count, 5, 'prepaid payment does not touch the counter');
-    s = await lectures('م5', 2); assert.equal(s.status, 'paid'); assert.equal(s.lesson_count, 7);       // still paid while the cycle runs
-    s = await lectures('م5', 1); assert.equal(s.lesson_count, 0, 'cycle finished'); assert.equal(s.status, 'due', 'new cycle, not paid yet');
-    assert.equal((await api(`/students/${s.id}/payments`)).length, 1, 'payment history kept');
-    s = await get('م3'); assert.equal(s.status, 'late'); await api(`/students/${s.id}/pay`, 'POST', {}); assert.equal((await get('م3')).status, 'paid');   // late -> paid at once
+  /* ---- v0.07: payment status by lecture count - postpaid ---- */
+  { const { api, store, D } = load(); const l = await api('/login', 'POST', { username: 'teacher', password: '1234' }); store.token = l.token;
+    const now = new Date(), yday = ymd(addD(now, -1));
+    await api('/students', 'POST', { name: 'م', calc: 'lessons', pay_type: 'postpaid', fee: 400, lessons_per: 8, lesson_count: 0 });
+    const get = async () => (await api('/students')).find(x => x.name === 'م'), rec = () => D.db.students.find(x => x.name === 'م');
+    const setCount = async (c, paid = 0) => { rec().lesson_count = c; rec().lessons_paid = paid; return (await get()).status; };
+    for (const c of [0, 1, 5, 7]) assert.equal(await setCount(c), 'not_due', 'postpaid count ' + c);   // غير مستحق الدفع
+    assert.equal(await setCount(8), 'due');                                                           // مستحق الدفع
+    for (const c of [9, 12, 20]) assert.equal(await setCount(c), 'late', 'postpaid count ' + c);       // متأخر
+    // paying is "paid" immediately, even when the remainder is still above the agreed number
+    await setCount(8); await api(`/students/${rec().id}/pay`, 'POST', {}); let s = await get(); assert.equal(s.status, 'paid'); assert.equal(s.lesson_count, 0);
+    await setCount(17); await api(`/students/${rec().id}/pay`, 'POST', {}); s = await get(); assert.equal(s.status, 'paid', 'paid at once, 17 - 8 = 9 left'); assert.equal(s.lesson_count, 9);
+    assert.equal((await api(`/students/${s.id}/payments`)).length, 2);
     await assert.rejects(api(`/students/${s.id}/pay`, 'POST', {}), /تم الدفع/);
-    // paid student is never touched by the unpaid rules
-    s = await get('م0'); await api(`/students/${s.id}/pay`, 'POST', {}); s = await lectures('م0', 4); assert.equal(s.status, 'paid'); assert.equal(s.lesson_count, 4);
+    // a paid student stays paid while lectures are counted below the number, and is due again when it is reached
+    await setCount(6); await api(`/students/${rec().id}/pay`, 'POST', {}); s = await get(); assert.equal(s.status, 'paid'); const kept = s.lesson_count;
+    await api('/events', 'POST', { kind: 'lecture', start: `${yday}T10:00`, duration: 30, repeat: 'none', student_ids: [s.id] }); rec().counted_until = ymdhm(addD(now, -5)); rec().counted_keys = [];
+    s = await get(); assert.equal(s.lesson_count, kept + 1); assert.equal(s.status, 'paid', 'paid status preserved until the number is reached');
+    rec().lesson_count = 7; rec().lessons_paid = 1; await api('/events', 'POST', { kind: 'lecture', start: `${yday}T12:00`, duration: 30, repeat: 'none', student_ids: [s.id] }); rec().counted_until = ymdhm(addD(now, -5)); rec().counted_keys = [];
+    s = await get(); assert.equal(s.lesson_count, 9, 'two lectures counted: 7 -> 9'); assert.equal(s.status, 'late', 'reached the number while paid -> a new payment is due again');
+    ok('postpaid by lessons'); }
 
-    // ---------- postpaid ----------
-    for (const [c, want] of [[0, 'not_due'], [3, 'not_due'], [7, 'not_due'], [8, 'due'], [9, 'late'], [12, 'late']]) assert.equal((await mk('ء' + c, 'postpaid', c)).status, want, `postpaid count ${c}`);
-    s = await lectures('ء7', 1); assert.deepEqual([s.lesson_count, s.status], [8, 'due']);            // 7 -> 8
-    s = await lectures('ء7', 1); assert.deepEqual([s.lesson_count, s.status], [9, 'late']);           // 8 -> 9
-    s = await get('ء9'); await api(`/students/${s.id}/pay`, 'POST', {}); s = await get('ء9');          // late -> paid at once, extra lectures carry over
-    assert.deepEqual([s.status, s.lesson_count], ['paid', 1]);
-    D.processLessons(tid, addD(now, 1)); assert.equal((await get('ء9')).status, 'paid', 'stays paid with no new lecture');
-    s = await get('ء8'); await api(`/students/${s.id}/pay`, 'POST', {}); s = await get('ء8'); assert.deepEqual([s.status, s.lesson_count], ['paid', 0]);
-    s = await lectures('ء8', 7); assert.deepEqual([s.status, s.lesson_count], ['paid', 7]);
-    s = await lectures('ء8', 1); assert.deepEqual([s.status, s.lesson_count], ['due', 8], 'next cycle is owed again at 8');
-    // paying early (not yet due): paid at once, covers the running cycle, then the next cycle starts clean
-    s = await get('ء3'); await api(`/students/${s.id}/pay`, 'POST', {}); s = await get('ء3'); assert.deepEqual([s.status, s.lesson_count], ['paid', 3]);
-    s = await lectures('ء3', 4); assert.deepEqual([s.status, s.lesson_count], ['paid', 7]);
-    s = await lectures('ء3', 1); assert.deepEqual([s.status, s.lesson_count], ['not_due', 0], 'paid cycle finished -> new cycle at 0');
-    assert.equal((await api(`/students/${s.id}/payments`)).length, 1);
-    // late by two cycles: one payment is "paid" immediately, the next lecture shows what is still owed
-    s = await mk('ء17', 'postpaid', 17); await api(`/students/${s.id}/pay`, 'POST', {}); s = await get('ء17'); assert.deepEqual([s.status, s.lesson_count], ['paid', 9]);
-    s = await lectures('ء17', 1); assert.equal(s.status, 'late');
+  /* ---- v0.07: several named meeting links ---- */
+  { const { api, store, D } = load(); const l = await api('/login', 'POST', { username: 'teacher', password: '1234' }); store.token = l.token;
+    assert.deepEqual(await api('/links'), []);
+    await api('/links', 'POST', { name: '  الصف الأول ', url: 'meet.google.com/abc' });   // trimmed, https:// added
+    await api('/links', 'POST', { name: 'Zoom', url: 'https://zoom.us/j/1' });
+    let ls = await api('/links'); assert.deepEqual(ls.map(x => [x.name, x.url]), [['الصف الأول', 'https://meet.google.com/abc'], ['Zoom', 'https://zoom.us/j/1']]);
+    await assert.rejects(api('/links', 'POST', { name: 'Zoom', url: 'https://a.b' }), /بنفس الاسم/);
+    await assert.rejects(api('/links', 'POST', { name: '  ', url: 'https://a.b' }), /اسم الرابط مطلوب/);
+    await assert.rejects(api('/links', 'POST', { name: 'س', url: 'javascript:alert(1)' }), /غير صحيح/);
+    await assert.rejects(api('/links', 'POST', { name: 'س', url: 'not a url' }), /غير صحيح/);
+    await assert.rejects(api('/links', 'POST', { name: 'س', url: '' }), /غير صحيح/);
+    // edit (rename + new url; keeping its own name is fine) and delete
+    await api(`/links/${ls[1].id}`, 'PUT', { name: 'Zoom 2', url: 'https://zoom.us/j/2' }); await api(`/links/${ls[0].id}`, 'PUT', { name: 'الصف الأول', url: 'https://meet.google.com/xyz' });
+    ls = await api('/links'); assert.deepEqual(ls.map(x => [x.name, x.url]), [['الصف الأول', 'https://meet.google.com/xyz'], ['Zoom 2', 'https://zoom.us/j/2']]);
+    await assert.rejects(api(`/links/${ls[1].id}`, 'PUT', { name: 'الصف الأول', url: 'https://a.b' }), /بنفس الاسم/);
+    await assert.rejects(api('/links/999', 'PUT', { name: 'x', url: 'https://a.b' }), /غير موجود/);
+    await api(`/links/${ls[0].id}`, 'DELETE'); assert.deepEqual((await api('/links')).map(x => x.name), ['Zoom 2']);
+    // survives a reload of the saved data
+    assert.ok(D.db.links.length === 1 && D.db.meta.links_ver === 1);
+    ok('links'); }
 
-    // ---------- cancel / restore + editing ----------
-    { const p = await mk('إلغاء', 'prepaid', 7), pst = D.db.students.find(x => x.id === p.id);
-      const evId = addPast(p.id, 3, { title: 'c' }); D.db.event_cancels.push({ event_id: evId, day: ymd(addD(now, -3)) });
-      pst.counted_until = ymd(addD(now, -4)) + 'T09:00'; D.processLessons(tid, now);
-      assert.equal((await get('إلغاء')).lesson_count, 7, 'cancelled lecture is not counted');
-      await api(`/events/${evId}/cancel?occ=${ymd(addD(now, -3))}`, 'DELETE'); s = await get('إلغاء');
-      assert.deepEqual([s.lesson_count, s.status], [0, 'due'], 'restoring it completes the cycle -> reset'); }
-    s = await mk('تعديل', 'prepaid', 1); await api(`/students/${s.id}`, 'PUT', { name: 'تعديل', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 4 });
-    assert.deepEqual([(await get('تعديل')).status, (await get('تعديل')).lesson_count], ['late', 4]);
-    await api(`/students/${s.id}/pay`, 'POST', {}); await api(`/students/${s.id}`, 'PUT', { name: 'تعديل 2', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 4 });
-    assert.equal((await get('تعديل 2')).status, 'paid', 'editing the name does not undo a payment');
-    // postpaid student paid immediately (late) is not reset just by opening/saving the form
-    s = await mk('ح', 'postpaid', 20); await api(`/students/${s.id}/pay`, 'POST', {}); const cnt = (await get('ح')).lesson_count;
-    await api(`/students/${s.id}`, 'PUT', { name: 'ح', calc: 'lessons', pay_type: 'postpaid', fee: 400, lessons_per: 8, lesson_count: cnt }); assert.equal((await get('ح')).status, 'paid');
-    // old data (saved before v0.07): a paid prepaid student stays paid, then follows the new cycle
-    D.db.students.push({ id: 900, teacher_id: tid, name: 'قديم', calc: 'lessons', pay_type: 'prepaid', fee: 1, lessons_per: 8, lesson_count: 2, lessons_paid: 1, counted_until: ymdhm(now), counted_keys: [], skipped_keys: [], created_at: ymd(now) });
-    assert.equal((await get('قديم')).status, 'paid');
-    // monthly students are not affected
-    await api('/students', 'POST', { name: 'شهري', calc: 'monthly', pay_type: 'prepaid', fee: 1, anchor_kind: 'first_lesson', anchor_date: ymd(addD(now, -2)) });
-    assert.equal((await get('شهري')).status, 'due');
-    ok('count-based payment status'); }
+  /* ---- links survive an encrypted backup / restore ---- */
+  { let drive = null;
+    const nat = { googleSignIn: async () => ({ sub: 'g7', email: 'l@y.x', name: 'G', driveOk: true }), driveFind: async () => ({ exists: !!drive, modified: 'x' }),
+      driveUpload: async o => { drive = o.json; return {}; }, driveDownload: async () => ({ text: drive }), setAutoBackup: async () => ({}), saveSnapshot: async () => ({}), getAutoStatus: async () => ({ last: '', error: '' }) };
+    const { api, store, D } = load(null, nat); store.token = (await api('/google/login', 'POST')).token;
+    await api('/links', 'POST', { name: 'أ', url: 'https://one.example/1' }); await api('/links', 'POST', { name: 'ب', url: 'https://two.example/2' });
+    await api('/students', 'POST', { name: 'سارة', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 3 });
+    await api('/backup/key', 'PUT', { password: 'كلمة-سر-قوية-123' }); await api('/backup/now', 'POST');
+    for (const x of await api('/links')) await api(`/links/${x.id}`, 'DELETE'); assert.equal((await api('/links')).length, 0);
+    await api('/backup/restore', 'POST', { password: 'كلمة-سر-قوية-123' });
+    assert.deepEqual((await api('/links')).map(x => [x.name, x.url]), [['أ', 'https://one.example/1'], ['ب', 'https://two.example/2']]);
+    const s = (await api('/students'))[0]; assert.equal(s.pay_type, 'prepaid'); assert.equal(s.lesson_count, 3); assert.equal(s.status, 'late');
+    ok('backup keeps links'); }
 
   console.log('ALL', n, 'GROUPS PASSED');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

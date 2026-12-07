@@ -32,7 +32,7 @@ Google needs to know your app's package name and signing certificate. No client 
 That's all. Open the app → **المتابعة بحساب Google**.
 
 ## Google Meet links
-In the حصة form, **إنشاء رابط Google Meet** creates a new, unique Meet meeting (Meet REST API, anyone with the link can join) and saves the link with the حصة. The first time, Google asks the teacher to allow Meet access; **رابط محفوظ** or pasting a link still works for existing links. Works for accounts signed in with Google.
+In the حصة form, **إنشاء رابط Google Meet** creates a new, unique Meet meeting (Meet REST API, anyone with the link can join) and saves the link with the حصة. The first time, Google asks the teacher to allow Meet access; **روابطي المحفوظة** or pasting a link still works for existing links. Works for accounts signed in with Google.
 If Google marks the Meet scope as sensitive for your project, the consent screen shows an "unverified app" warning; add the teacher's Google account under *Test users* (or submit for verification).
 
 ## How backup works
@@ -46,7 +46,10 @@ If Google marks the Meet scope as sensitive for your project, the consent screen
 ## Payments (how statuses are calculated)
 * **شهري** — the teacher enters the *last payment date* or the *first lesson date*; cycles repeat monthly from that date.
   **مقدم**: مستحق الدفع during the first 5 days of each cycle, متأخر after that. **مؤخر**: مستحق الدفع from day 25 of the cycle until it ends, متأخر once the next cycle starts unpaid. Otherwise غير مستحق الدفع / تم الدفع.
-* **عدد حصص** — the counter goes +1 for every حصة (with the student) that has finished in the calendar. The status rules for مقدم / مؤخر are described under *What's new in v0.07*.
+* **عدد حصص** (v0.07) — the counter goes +1 for every حصة (with the student) that has finished in the calendar. The rules apply **only to students who have not paid**; a student who paid is "تم الدفع" immediately, at any counter value, and the payment history is never touched.
+  * **مقدم**: counter 0–2 → مستحق الدفع, more than 2 → متأخر. When the counter reaches the number of lectures of the period (e.g. 8) it **resets to 0** and a new, unpaid cycle starts (extra lectures counted at once carry over: 7 + 3 → 2). A payment does not change the counter.
+  * **مؤخر**: below the agreed number (e.g. 0–7) → غير مستحق الدفع, exactly the number → مستحق الدفع, above it → متأخر. Confirming a payment subtracts the agreed number from the counter (e.g. 17 of 8 → 9 carried, status تم الدفع).
+  * Exactly 2 for مقدم is not defined in the request; it is treated as مستحق الدفع (متأخر starts after 2). Change `PREPAID_GRACE` in `local-api.js` to move that limit.
 * Students saved by the previous version keep the old calendar-month rules until their form is opened and saved once (the form pre-fills the date).
 
 ## Cancelling lectures (v0.06)
@@ -56,19 +59,20 @@ If Google marks the Meet scope as sensitive for your project, the consent screen
 * **Lesson counter ("عدد حصص")**: a lecture adds +1 after its end time **unless it is cancelled**. If it was already counted and is then cancelled, the +1 is taken back; restoring it gives the +1 back. Lectures added after the fact (their time had already passed when they were created) are never counted, as before.
 * **Schedule colors** (like Google Calendar / Teams): in the weekly view today is light green and earlier days are gray; lectures that already ended are light gray (also in the daily view); cancelled ones are lighter and struck through.
 
-## What's new in v0.07
-* **Dynamic reminders**: the device notification says exactly how long is left when it fires ("موعدك القادم بعد 30 دقيقة" / "بعد ساعتين"), and a second one fires at the start: **Now – الآن**. While the app is open, a live banner counts down ("بعد 29 دقيقة" … "Now – الآن") and updates by itself. Reminder choices now include ساعة and ساعتان.
-* **In-app notifications** are small, floating, centered pills at the bottom just above the navigation bar, with a ~50 % transparent background.
-* **New logo** (graduation cap + open book + gold coin tassel): app icon, splash, status-bar icon and an animated login logo (tap it). Source: `scripts/build-logo.py`.
-* **Several fixed meeting links** (الإعدادات → روابط الاجتماعات المحفوظة): each has a name and a URL, with add / edit / delete. In the حصة form, **رابط محفوظ** lets you pick one. They are included in the encrypted backup; the old single link is migrated automatically.
-* **Payment status by lecture count** (students counted by **عدد حصص**; monthly students are unchanged):
-  * **مقدم**: count 0-2 → مستحق الدفع, more than 2 → متأخر. When the count reaches the lessons of the period it resets to 0 and a new unpaid cycle starts.
-  * **مؤخر**: 0…N-1 → غير مستحق الدفع, N → مستحق الدفع, more than N → متأخر.
-  * A payment at any time makes the student **تم الدفع** immediately. Payment history is only ever added to. A postpaid payment made while a cycle is complete carries the extra lectures over; a postpaid payment made early covers the running cycle.
-  * Statuses only change for students who have not paid; they are re-evaluated whenever the counter or a payment changes (finished lectures, cancel/restore, editing the student).
+## Meeting reminders and in-app messages (v0.07)
+* Each lecture's reminder is a device notification that shows the real remaining time — "الاجتماع بعد 30 دقيقة", "الاجتماع بعد ساعتين" — with a live countdown clock, refreshed at 3h / 2h / 1h / 30 / 15 / 10 / 5 / 1 minutes (only the steps below the chosen lead time) and replaced by **"Now – الآن"** at the start. Lead times: 5, 10, 15, 30 minutes, 1 or 2 hours.
+* Implemented natively (`native/java/MeetingReminders.java`, an AlarmManager chain: one pending alarm per meeting, re-armed after reboot). On Android 12+ the app asks (Settings → الإشعارات) for the "Alarms & reminders" permission so "Now" arrives on the minute; without it Android may delay alarms by a few minutes.
+* The wording lives in two places that must match: `meetingIn()` in `www/app.js` (in-app) and `MeetingReminders.phrase()` (device notification).
+* In-app messages are small, centered pills just above the bottom bar, 50% transparent; a newer message about the same meeting replaces the older one.
+
+## Fixed meeting links (v0.07)
+Settings → روابط الاجتماعات keeps any number of links, each with a name and a URL (add / edit / delete). In the حصة form, **روابطي المحفوظة** lists them. The single link of older versions becomes the first entry automatically; backups carry the list (older backups still restore).
+
+## App logo (v0.07)
+A mortarboard over a schedule card whose gold cell is the next lecture. Source: `branding/logo.svg` (`branding/make_logo.py` regenerates the PNGs in `assets/`: launcher icon, adaptive foreground/background, splash). The login-page logo is animated (tap it).
 
 ## Tests
-`npm test` runs the unit tests (payment cycles, lesson counter, encryption, migration of old data) with plain Node, no install needed.
+`npm test` runs the unit tests (payment cycles, lesson counter incl. the prepaid/postpaid rules, links, encryption, migration of old data) with plain Node, no install needed.
 
 ## Local development
 ```bash
