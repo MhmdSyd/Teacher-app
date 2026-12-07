@@ -57,7 +57,7 @@ function scheduleReminders() {
       const now = new Date(), evs = await LocalAPI.call(`/events?from=${ymd(now)}&to=${ymd(addDays(now, 14))}`);
       const list = [];
       for (const e of evs) {
-        if (!(e.reminder > 0)) continue;
+        if (!(e.reminder > 0) || e.cancelled) continue;
         const at = new Date(new Date(e.start).getTime() - e.reminder * 60000);
         if (at <= now) continue;
         const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'حصة');
@@ -126,6 +126,8 @@ const fld = (label, id, o = {}) => `<label class="l" for="${id}">${label}</label
     : `<input class="i" id="${id}" type="${o.type || 'text'}" value="${esc(o.val)}" ${o.ph ? `placeholder="${o.ph}"` : ''} ${o.dir ? 'dir="ltr" style="text-align:right"' : ''} ${o.min != null ? `min="${o.min}"` : ''}>`);
 const remSelect = (id, val) => `<select class="i" id="${id}">${[[0, 'بدون'], [5, '5 دقائق'], [10, '10 دقائق'], [15, '15 دقيقة'], [30, '30 دقيقة']]
   .map(([v, t]) => `<option value="${v}" ${+val === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+const evEnd = e => new Date(e.start).getTime() + e.duration * 60000;
+const isPast = e => evEnd(e) < Date.now();
 const evTitle = e => e.kind === 'busy' ? 'وقت مشغول: ' + (e.title || '') : (e.title || (e.students.length === 1 ? e.students[0].name : 'حصة'));
 const evWho = e => e.kind === 'busy' ? 'شخصي' : (e.students.map(s => s.name).join('، ') || '—');
 const evKind = e => e.kind === 'busy' ? 'مشغول' : (e.students.length > 1 ? 'مجموعة' : 'فردي');
@@ -174,7 +176,7 @@ async function render() {
   app.innerHTML = out[0] + (NO_NAV.includes(S.screen) ? '' : navHtml());
   app.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
   app.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => {
-    if (ev.target.closest('a')) return;
+    if (ev.target.closest('a,button')) return;
     const e = S.events.find(x => x.id === +b.dataset.ev); go(e.kind === 'busy' ? 'busy' : 'lecture', { ev: e });
   });
   if (out[1]) out[1]();
@@ -183,25 +185,60 @@ const err = m => { const e = $('err'); if (e) e.textContent = m; };
 
 const SCREENS = {};
 
+/* ---------- cancel / restore lectures (a cancelled lecture stays in the calendar, shown disabled) ---------- */
+async function cancelOne(e, on, then) {
+  if (on && !await confirmDlg('إلغاء الحصة', `سيتم إلغاء "${evTitle(e)}" الساعة ${tm(new Date(e.start))}${e.repeat === 'weekly' ? ' لهذا اليوم فقط' : ''}. تبقى ظاهرة في الجدول كملغاة ولا تُحتسب ضمن عدد حصص الطالب.`)) return;
+  try { await api(`/events/${e.id}/cancel?occ=${e.start.slice(0, 10)}`, on ? 'POST' : 'DELETE'); } catch (x) { return toast(x.message, 'warn'); }
+  toast(on ? 'تم إلغاء الحصة' : 'تمت إعادة تفعيل الحصة', 'ok'); then();
+}
+// what the one-tap "whole day" button does for the events of one day (null = nothing to do)
+function dayAction(evs) {
+  const lec = evs.filter(e => e.kind === 'lecture');
+  const open = lec.filter(e => !e.cancelled && !isPast(e));
+  if (open.length) return { undo: false, n: open.length, label: 'إلغاء كل حصص اليوم' };
+  const cx = lec.filter(e => e.cancelled);
+  return cx.length ? { undo: true, n: cx.length, label: 'إعادة تفعيل حصص اليوم' } : null;
+}
+async function runDayAction(day, a, then) {
+  const ok = await confirmDlg(a.undo ? 'إعادة تفعيل الحصص' : 'إلغاء كل حصص اليوم',
+    a.undo ? `سيتم إعادة تفعيل ${a.n} حصة ملغاة في هذا اليوم.` : `سيتم إلغاء ${a.n} حصة لم تنتهِ بعد في هذا اليوم. تبقى ظاهرة في الجدول كملغاة ولا تُحتسب ضمن عدد حصص الطلاب.`);
+  if (!ok) return;
+  try { await api(`/events/cancel-day?day=${day}${a.undo ? '&undo=1' : ''}`, 'POST'); } catch (x) { return toast(x.message, 'warn'); }
+  toast(a.undo ? 'تمت إعادة التفعيل' : 'تم إلغاء الحصص', 'ok'); then();
+}
+
 /* ---------- home ---------- */
+const lecRow = e => `<div class="c ${e.cancelled ? 'cx' : isPast(e) ? 'past' : ''}">
+  <div class="r"><b>${esc(evTitle(e))}</b><span class="t">${tm(new Date(e.start))}</span></div>
+  <span class="t">${esc(evWho(e))} · ${e.duration} دقيقة${e.location ? ' · ' + esc(e.location) : ''}</span>
+  <div class="r" style="margin-top:4px">${e.cancelled ? '<span class="bd gr">ملغاة</span>' : isPast(e) ? '<span class="bd gr">انتهت</span>' : '<span></span>'}
+    ${e.cancelled ? `<button class="s" style="min-height:40px" data-rx="${e.id}">إعادة تفعيل</button>` : `<button class="s danger" style="min-height:40px" data-cx="${e.id}">إلغاء الحصة</button>`}</div></div>`;
 SCREENS.home = async () => {
   const t0 = new Date();
   const [evs] = await Promise.all([api(`/events?from=${ymd(t0)}&to=${ymd(addDays(t0, 1))}`), loadStudents()]);
   S.events = evs;
-  const now = Date.now(), lectures = evs.filter(e => e.kind === 'lecture');
-  const next = lectures.find(e => new Date(e.start).getTime() + e.duration * 60000 >= now);
+  const now = Date.now(), lectures = evs.filter(e => e.kind === 'lecture'), active = lectures.filter(e => !e.cancelled);
+  const next = active.find(e => evEnd(e) >= now);
   const need = S.students.filter(s => s.status === 'due' || s.status === 'late').length;
+  const da = dayAction(evs);
   return [`${hdr('مرحباً أ. ' + esc((S.me.name || localStorage.getItem('name') || '')), { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
   <div class="sc">
-    <div class="r"><div class="c" style="flex:1"><span class="t">حصص اليوم</span><b style="font-size:26px">${lectures.length}</b></div>
+    <div class="r"><div class="c" style="flex:1"><span class="t">حصص اليوم</span><b style="font-size:26px">${active.length}</b>${lectures.length > active.length ? `<span class="t">ملغاة: ${lectures.length - active.length}</span>` : ''}</div>
       <div class="c tap" style="flex:1" data-go="pay"><span class="t">طلاب بحاجة للدفع</span><b style="font-size:26px;color:${need ? '#991B1B' : 'inherit'}">${need}</b></div></div>
     <div class="l">الحصة القادمة</div>
     ${next ? `<div class="c" style="border-right:6px solid #0F766E"><b>${esc(evTitle(next))}</b>
       <span class="t">${tm(new Date(next.start))} · ${next.duration} دقيقة · ${esc(evWho(next))}${next.location ? ' · ' + esc(next.location) : ''}</span>
       ${next.link ? `<a class="b" style="min-height:40px;margin-top:6px" href="${esc(next.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`
       : '<div class="c t">لا توجد حصص قادمة اليوم</div>'}
+    ${lectures.length ? `<div class="r"><div class="l">جدول اليوم</div>${da ? `<button class="link" id="dayCx">${da.label}</button>` : ''}</div>${lectures.map(lecRow).join('')}` : ''}
     <div class="r"><button class="s" style="flex:1" data-go="lecture">+ حصة</button><button class="s" style="flex:1" data-go="busy">+ وقت مشغول</button></div>
-  </div>`];
+  </div>`,
+  () => {
+    const again = () => render();
+    app.querySelectorAll('[data-cx]').forEach(b => b.onclick = () => cancelOne(S.events.find(x => x.id === +b.dataset.cx), true, again));
+    app.querySelectorAll('[data-rx]').forEach(b => b.onclick = () => cancelOne(S.events.find(x => x.id === +b.dataset.rx), false, again));
+    if ($('dayCx')) $('dayCx').onclick = () => runDayAction(ymd(t0), da, again);
+  }];
 };
 
 /* ---------- schedule ---------- */
@@ -221,10 +258,10 @@ function calGrid(evs, isToday) {
   const lines = Array.from({ length: 24 }, (_, h) => `<div class="hr" style="top:${h * HH}px"><span>${h ? tm(new Date(2000, 0, 1, h)) : ''}</span></div>`).join('');
   const blocks = items.map(({ e, a, b, col, n }) => {
     const h = (b - a) * HH / 60, st = new Date(e.start), en = new Date(st.getTime() + e.duration * 60000);
-    return `<div class="ce ${e.kind === 'busy' ? 'busy' : ''}" data-ev="${e.id}" style="top:${a * HH / 60}px;height:${Math.max(18, h - 2)}px;right:${col / n * 100}%;width:calc(${100 / n}% - 3px)">
-      <b>${esc(evTitle(e))}${e.repeat === 'weekly' ? ' ↻' : ''}</b>
+    return `<div class="ce ${e.kind === 'busy' ? 'busy' : ''} ${e.cancelled ? 'cx' : isPast(e) ? 'past' : ''}" data-ev="${e.id}" style="top:${a * HH / 60}px;height:${Math.max(18, h - 2)}px;right:${col / n * 100}%;width:calc(${100 / n}% - 3px)">
+      <b>${e.cancelled ? 'ملغاة · ' : ''}${esc(evTitle(e))}${e.repeat === 'weekly' ? ' ↻' : ''}</b>
       ${h >= 34 ? `<span>${tm(st)} - ${tm(en)}${e.location ? ' · ' + esc(e.location) : ''}</span>` : ''}
-      ${h >= 52 && e.link ? `<a class="cl" href="${esc(e.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`;
+      ${h >= 52 && e.link && !e.cancelled ? `<a class="cl" href="${esc(e.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`;
   }).join('');
   const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
   const scrollMin = items.length ? items[0].a : (isToday ? Math.max(0, nowMin - 60) : 7 * 60);
@@ -235,21 +272,26 @@ let nowTimer = null;
 SCREENS.day = async () => {
   const wk = S.view === 'week', from = wk ? weekStart(S.day) : day0(S.day), to = addDays(from, wk ? 7 : 1);
   const evs = S.events = await api(`/events?from=${ymd(from)}&to=${ymd(to)}`);
+  const da = wk ? null : dayAction(evs);
   const label = wk ? `${dShort(from)} - ${dShort(addDays(to, -1))}` : dLong(from);
   let body, grid = null;
   if (!wk) {
     grid = calGrid(evs, ymd(from) === ymd(new Date()));
     body = (evs.length ? '' : '<div class="t" style="text-align:center">لا توجد حصص في هذا اليوم</div>') + grid.html;
   } else {
+    const todayK = ymd(new Date());
     body = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(from, i), k = ymd(d), list = evs.filter(e => e.start.startsWith(k));
-      return `<div class="c tap" data-day="${k}"><div class="r"><b>${d.toLocaleDateString(L, { weekday: 'long' })} ${dShort(d)}</b><span class="t">${list.length} مواعيد</span></div>
-        <span class="t">${list.map(e => tm(new Date(e.start))).join(' · ') || 'يوم فارغ'}</span></div>`;
+      const cls = k === todayK ? 'today' : k < todayK ? 'pastday' : '';           // today: light green, earlier days: gray
+      const act = list.filter(e => !e.cancelled).length, cx = list.length - act;
+      const chips = list.map(e => `<span class="wk ${e.cancelled ? 'cx' : isPast(e) ? 'past' : e.kind === 'busy' ? 'busy' : ''}">${tm(new Date(e.start))}</span>`).join('');
+      return `<div class="c tap ${cls}" data-day="${k}"><div class="r"><b>${d.toLocaleDateString(L, { weekday: 'long' })} ${dShort(d)}</b><span class="t">${act} مواعيد${cx ? ` · ${cx} ملغاة` : ''}</span></div>
+        ${chips ? `<div class="wrap" style="gap:6px">${chips}</div>` : '<span class="t">يوم فارغ</span>'}</div>`;
     }).join('');
   }
   return [`${hdr('الجدول', { act: `<span class="r" style="gap:6px"><button class="ch ${wk ? 'ghost' : ''}" data-v="day">يومي</button><button class="ch ${wk ? '' : 'ghost'}" data-v="week">أسبوعي</button></span>` })}
   <div class="sc" ${wk ? '' : 'style="overflow:hidden"'}><div class="r"><button class="ch" id="prev">السابق ›</button><b>${label}</b><button class="ch" id="next">‹ التالي</button></div>
-  <div class="r"><button class="link" id="today">اليوم</button><button class="link" data-go="lecture">+ حصة</button><button class="link" data-go="busy">+ وقت مشغول</button></div>${body}</div>`,
+  <div class="r"><button class="link" id="today">اليوم</button><button class="link" data-go="lecture">+ حصة</button><button class="link" data-go="busy">+ وقت مشغول</button></div>${da ? `<button class="s ${da.undo ? '' : 'danger'}" id="dayCx" style="min-height:40px;flex:none">${da.label}</button>` : ''}${body}</div>`,
   () => {
     app.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { S.view = b.dataset.v; render(); });
     const step = wk ? 7 : 1;
@@ -257,6 +299,7 @@ SCREENS.day = async () => {
     $('next').onclick = () => { S.day = addDays(S.day, step); render(); };
     $('today').onclick = () => { S.day = new Date(); render(); };
     app.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { S.day = new Date(b.dataset.day + 'T00:00'); S.view = 'day'; render(); });
+    if ($('dayCx')) $('dayCx').onclick = () => runDayAction(ymd(from), da, () => render());
     clearInterval(nowTimer);
     if (grid) {
       $('cal').scrollTop = grid.scrollTop;
@@ -292,7 +335,7 @@ SCREENS.lecture = async () => {
   const e0 = e;
   return [`${hdr(e ? 'تعديل حصة' : 'حصة جديدة', { back: 'day' })}
   <div class="sc">
-    <div class="l">الطلاب (فردي أو مجموعة)</div>
+    ${e && e.cancelled ? '<div class="c t" style="background:#F1F3F3">هذه الحصة ملغاة؛ تظهر في الجدول بشكل معطّل ولا تُحتسب ضمن عدد حصص الطالب.</div>' : ''}<div class="l">الطلاب (فردي أو مجموعة)</div>
     <div class="wrap" id="chips">${S.students.length ? S.students.map(s => `<button type="button" class="ch ${sel.has(s.id) ? 'sel' : ''}" data-sid="${s.id}" aria-pressed="${sel.has(s.id)}">${esc(s.name)}</button>`).join('') : '<span class="t">أضف طلاباً أولاً من صفحة الطلاب</span>'}</div>
     ${fld('عنوان الحصة', 'ftl', { val: e ? (e.title || autoName([...sel])) : '', ph: 'اسم الطالب أو عنوان الحصة' })}
     <label class="l" for="fl">العنوان</label>
@@ -313,7 +356,7 @@ SCREENS.lecture = async () => {
     <input class="i" id="flk" dir="ltr" style="text-align:right" placeholder="الصق رابطاً أو اختر من الأعلى" value="${esc(e ? e.link : '')}" aria-label="رابط الاجتماع">
     <label class="l" for="fr">التنبيه قبل الموعد</label>${remSelect('fr', e ? e.reminder : S.settings.default_reminder)}
     <div class="err" id="err" role="alert"></div>
-    <div style="flex:1"></div><button class="b" id="save">حفظ الحصة</button>${e ? '<button class="s danger" id="del">حذف الموعد</button>' : ''}
+    <div style="flex:1"></div><button class="b" id="save">حفظ الحصة</button>${e ? (e.cancelled ? '<button class="s" id="rx">إعادة تفعيل الحصة</button>' : `<button class="s danger" id="cx">${e.repeat === 'weekly' ? 'إلغاء حصة هذا اليوم فقط' : 'إلغاء الحصة'}</button>`) : ''}${e ? '<button class="s danger" id="del">حذف الموعد</button>' : ''}
   </div>`,
   () => {
     let touched = !!(e0 && e0.title);
@@ -354,6 +397,9 @@ SCREENS.lecture = async () => {
       saveEvent({ kind: 'lecture', title: $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', student_ids: picked() });
     };
     if ($('del')) $('del').onclick = deleteEvent;
+    const back = () => go('day', { view: 'day', day: new Date(e0.start) });
+    if ($('cx')) $('cx').onclick = () => cancelOne(e0, true, back);
+    if ($('rx')) $('rx').onclick = () => cancelOne(e0, false, back);
   }];
 };
 SCREENS.busy = async () => {

@@ -146,5 +146,74 @@ let n = 0; const ok = (name) => { n++; };
     assert.ok((await api('/locations')).some(x => x.name === 'أونلاين')); assert.equal((await api('/settings')).permanent_link, 'https://x');
     assert.equal(D.db.meta.ver, 2);
     ok('migration'); }
+  /* ---- cancelling lectures: stays in the calendar, never counted, counter corrected ---- */
+  { const { api, store, D } = load(); const l = await api('/login', 'POST', { username: 'teacher', password: '1234' }); store.token = l.token;
+    const tid = +l.token, now = new Date(), yday = ymd(addD(now, -1)), tmr = ymd(addD(now, 1));
+    await api('/students', 'POST', { name: 'سارة', calc: 'lessons', pay_type: 'postpaid', fee: 400, lessons_per: 8, lesson_count: 0 });
+    const sid = (await api('/students'))[0].id;
+    const mk = async (day, hm) => { await api('/events', 'POST', { kind: 'lecture', start: `${day}T${hm}`, duration: 30, repeat: 'none', student_ids: [sid] }); return D.db.events[D.db.events.length - 1].id; };
+    const A = await mk(yday, '10:00'), B = await mk(yday, '11:00'), F = await mk(tmr, '10:00');
+    D.db.students[0].counted_until = ymdhm(addD(now, -5)); D.db.students[0].counted_keys = []; D.db.students[0].skipped_keys = [];
+    const cnt = async () => (await api('/students'))[0].lesson_count;
+    const day = d => api(`/events?from=${d}T00:00&to=${d}T23:59`);
+    assert.equal(await cnt(), 2, 'A and B finished');
+    // cancel a lecture that was already counted: -1, and it is NOT removed from the calendar
+    await api(`/events/${B}/cancel?occ=${yday}`, 'POST');
+    assert.equal(await cnt(), 1); assert.equal(await cnt(), 1, 'not counted again');
+    let evs = await day(yday); assert.equal(evs.length, 2, 'cancelled lecture is still listed');
+    assert.equal(evs.find(e => e.id === B).cancelled, true); assert.equal(evs.find(e => e.id === A).cancelled, false);
+    await api(`/events/${B}/cancel?occ=${yday}`, 'POST'); assert.equal(await cnt(), 1, 'cancelling twice changes nothing');
+    await api(`/events/${B}/cancel?occ=${yday}`, 'DELETE'); assert.equal(await cnt(), 2, 'restored: counted again'); assert.equal((await day(yday)).find(e => e.id === B).cancelled, false);
+    // cancelled BEFORE it finishes: never counted; restored after the end: counted
+    await api(`/events/${F}/cancel?occ=${tmr}`, 'POST');
+    D.processLessons(tid, addD(now, 3)); assert.equal(await cnt(), 2, 'cancelled future lecture is not counted');
+    await api(`/events/${F}/cancel?occ=${tmr}`, 'DELETE'); assert.equal(await cnt(), 3, 'restored after its time: counted');
+    // not cancelled: counts +1 after its end
+    const G = await mk(ymd(addD(now, 4)), '10:00'); D.processLessons(tid, addD(now, 5)); assert.equal(await cnt(), 4);
+    // only lectures can be cancelled, and only real occurrences
+    await api('/events', 'POST', { kind: 'busy', title: 'x', start: `${tmr}T12:00`, duration: 30 });
+    await assert.rejects(api(`/events/${D.db.events[D.db.events.length - 1].id}/cancel?occ=${tmr}`, 'POST'), /الحصص فقط/);
+    await assert.rejects(api(`/events/${G}/cancel?occ=2020-01-01`, 'POST'), /غير موجود/);
+
+    // weekly series: cancel ONE occurrence only
+    const w0 = addD(now, -14); await api('/events', 'POST', { kind: 'lecture', start: `${ymd(w0)}T09:00`, duration: 30, repeat: 'weekly', student_ids: [sid] });
+    const W = D.db.events[D.db.events.length - 1].id, wk1 = ymd(addD(w0, 7)), wk2 = ymd(addD(w0, 14));
+    await api(`/events/${W}/cancel?occ=${wk1}`, 'POST');
+    const all = (await api(`/events?from=${ymd(w0)}T00:00&to=${ymd(addD(now, 1))}T00:00`)).filter(e => e.id === W);
+    assert.deepEqual(all.map(e => [e.start.slice(0, 10), e.cancelled]), [[ymd(w0), false], [wk1, true], [wk2, false]]);
+    await assert.rejects(api(`/events/${W}/cancel?occ=${ymd(addD(w0, 3))}`, 'POST'), /غير موجود/, 'a day that is not in the series');
+    // editing the lecture keeps the cancellation (same day); backup keeps it too
+    await api(`/events/${W}?occ=${ymd(w0)}`, 'PUT', { kind: 'lecture', start: `${ymd(w0)}T09:30`, duration: 30, repeat: 'weekly', student_ids: [sid], link: 'x' });
+    assert.equal((await api(`/events?from=${wk1}T00:00&to=${wk1}T23:59`)).find(e => e.id === W).cancelled, true);
+    // "cancel the whole day": only lectures that have not finished; undo restores them
+    const t0 = ymd(now);
+    const past = await mk(t0, '00:00'), later = await mk(t0, '23:30'); // 00:00-00:30 has finished (unless it is just after midnight)
+    D.db.events.find(e => e.id === past).duration = 5; // ends 00:05
+    D.db.students[0].counted_until = ymdhm(now);
+    const r = await api(`/events/cancel-day?day=${t0}`, 'POST'); assert.ok(r.changed >= 1);
+    const today = await day(t0); assert.equal(today.find(e => e.id === later).cancelled, true);
+    if (now.getHours() * 60 + now.getMinutes() > 5) assert.equal(today.find(e => e.id === past).cancelled, false, 'finished lecture is not part of the day cancel');
+    await api(`/events/cancel-day?day=${t0}&undo=1`, 'POST'); assert.ok((await day(t0)).every(e => !e.cancelled));
+    // notifications ignore cancelled lectures; deleting the lecture cleans its cancellations
+    await api(`/events/${W}?occ=${wk1}&scope=all`, 'DELETE'); assert.ok(!D.db.event_cancels.some(x => x.event_id === W));
+    ok('cancel'); }
+
+  /* ---- cancellations survive an encrypted backup / restore ---- */
+  { let drive = null;
+    const nat = { googleSignIn: async () => ({ sub: 'g9', email: 'z@y.x', name: 'G', driveOk: true }), driveFind: async () => ({ exists: !!drive, modified: 'x' }),
+      driveUpload: async o => { drive = o.json; return {}; }, driveDownload: async () => ({ text: drive }), setAutoBackup: async () => ({}), saveSnapshot: async () => ({}), getAutoStatus: async () => ({ last: '', error: '' }) };
+    const { api, store, D } = load(null, nat); store.token = (await api('/google/login', 'POST')).token;
+    const day = ymd(addD(new Date(), 2));
+    await api('/events', 'POST', { kind: 'lecture', title: 'ملغاة', start: `${day}T10:00`, duration: 30, repeat: 'none' });
+    await api('/events', 'POST', { kind: 'lecture', title: 'عادية', start: `${day}T12:00`, duration: 30, repeat: 'none' });
+    const id = D.db.events.find(e => e.title === 'ملغاة').id;
+    await api(`/events/${id}/cancel?occ=${day}`, 'POST');
+    await api('/backup/key', 'PUT', { password: 'كلمة-سر-قوية-123' }); await api('/backup/now', 'POST');
+    for (const e of await api(`/events?from=${day}T00:00&to=${day}T23:59`)) await api(`/events/${e.id}`, 'DELETE');
+    await api('/backup/restore', 'POST', { password: 'كلمة-سر-قوية-123' });
+    const back = await api(`/events?from=${day}T00:00&to=${day}T23:59`);
+    assert.deepEqual(back.map(e => [e.title, e.cancelled]), [['ملغاة', true], ['عادية', false]]);
+    ok('backup keeps cancellations'); }
+
   console.log('ALL', n, 'GROUPS PASSED');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

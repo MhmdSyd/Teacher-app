@@ -17,7 +17,7 @@
   const fail = (status, msg, code) => { throw new ApiError(status, msg, code); };
 
   /* ---------- storage (replaces SQLite) ---------- */
-  const TABLES = ['teachers', 'students', 'payments', 'events', 'event_students', 'event_exceptions', 'locations', 'settings'];
+  const TABLES = ['teachers', 'students', 'payments', 'events', 'event_students', 'event_exceptions', 'event_cancels', 'locations', 'settings'];
   const fresh = () => { const d = { seq: {}, meta: {} }; TABLES.forEach(t => d[t] = []); return d; };
   let DB;
   try { DB = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { DB = fresh(); }
@@ -26,7 +26,7 @@
   // defaults for the fields added in version 2 (existing values are never overwritten)
   const normStudent = s => ({
     qualification: '', address: '', phone: s.parent_phone || '', calc: 'monthly', anchor_kind: '', anchor_date: '',
-    cycle_ym: '', cycle_day: 0, lessons_per: 8, lesson_count: 0, lessons_paid: 0, counted_until: '', ...s });
+    cycle_ym: '', cycle_day: 0, lessons_per: 8, lesson_count: 0, lessons_paid: 0, counted_until: '', counted_keys: [], skipped_keys: [], ...s });
   // upgrades data saved by the previous app version without losing anything
   function migrate() {
     if (DB.meta.ver === DB_VER) return;
@@ -275,7 +275,11 @@
       for (const e of evs) {
         if (e.kind !== 'lecture' || !DB.event_students.some(x => x.event_id === e.id && x.student_id === s.id)) continue;
         const end = isoMin(new Date(parseDT(e.start).getTime() + e.duration * 60000));
-        if (end > s.counted_until && end <= nowS) n++;
+        if (end > s.counted_until && end <= nowS) {
+          const key = occKey(e.id, e.start.slice(0, 10));
+          if (e.cancelled) s.skipped_keys = keep([...(s.skipped_keys || []), key]); // cancelled: does not count
+          else { n++; s.counted_keys = keep([...(s.counted_keys || []), key]); }
+        }
       }
       s.lesson_count = (+s.lesson_count || 0) + n; s.counted_until = nowS; changed = true;
       if (s.lesson_count >= s.lessons_per) s.lessons_paid = 0;
@@ -325,18 +329,22 @@
   }
 
   /* ---------- events ---------- */
+  // a cancelled lecture is NOT removed: it stays in the calendar with cancelled = true (shown disabled)
+  const occKey = (eid, day) => eid + '|' + day;
+  const keep = a => (a.length > 300 ? a.slice(-300) : a);
   function expand(rows, frm, to) {
     const out = [];
+    const cx = new Set(DB.event_cancels.map(x => occKey(x.event_id, x.day)));
     for (const r of rows) {
       const s = parseDT(r.start);
-      if (r.repeat !== 'weekly') { if (frm <= s && s < to) out.push({ ...r }); continue; }
+      if (r.repeat !== 'weekly') { if (frm <= s && s < to) out.push({ ...r, cancelled: cx.has(occKey(r.id, r.start.slice(0, 10))) }); continue; }
       const skip = new Set(DB.event_exceptions.filter(x => x.event_id === r.id).map(x => x.day));
       const until = r.repeat_until ? parseDate(r.repeat_until) : null;
       let k = day0(frm) <= day0(s) ? 0 : Math.ceil(dayDiff(day0(frm), day0(s)) / 7);
       for (;;) {
         const occ = addDays(s, 7 * k);
         if (occ >= to || (until && day0(occ) > until)) break;
-        if (occ >= frm && !skip.has(isoDate(occ))) out.push({ ...r, start: isoMin(occ) });
+        if (occ >= frm && !skip.has(isoDate(occ))) out.push({ ...r, start: isoMin(occ), cancelled: cx.has(occKey(r.id, isoDate(occ))) });
         k++;
       }
     }
@@ -369,11 +377,14 @@
     if (eid == null) {
       eid = nextId('events'); DB.events.push({ id: eid, teacher_id: tid, ...vals });
     } else {
-      Object.assign(DB.events.find(e => e.id === eid), vals);
+      const row = DB.events.find(e => e.id === eid), oldDay = row.start.slice(0, 10), oldRep = row.repeat;
+      Object.assign(row, vals);
+      if (row.start.slice(0, 10) !== oldDay || row.repeat !== oldRep) DB.event_cancels = DB.event_cancels.filter(x => x.event_id !== eid);
       DB.event_students = DB.event_students.filter(x => x.event_id !== eid);
       DB.event_exceptions = DB.event_exceptions.filter(x => x.event_id !== eid);
     }
     ids.forEach(sid => DB.event_students.push({ event_id: eid, student_id: sid }));
+    return eid;
   }
   function ownEvent(eid, tid) { const r = DB.events.find(e => e.id === eid && e.teacher_id === tid); if (!r) fail(404, 'الموعد غير موجود'); return r; }
   function editEvent(eid, d, occ, tid) {
@@ -381,7 +392,10 @@
     if (occ && row.repeat === 'weekly' && occ > row.start.slice(0, 10)) {
       // edit "this and following": close the old series the week before, start a new one
       row.repeat_until = isoDate(addDays(parseDate(occ), -7));
-      saveEvent(null, d, tid);
+      const nid = saveEvent(null, d, tid);
+      const moved = DB.event_cancels.filter(x => x.event_id === eid && x.day >= occ);
+      DB.event_cancels = DB.event_cancels.filter(x => !moved.includes(x));
+      if (d.start.slice(0, 10) === occ) moved.forEach(x => DB.event_cancels.push({ event_id: nid, day: x.day }));
     } else saveEvent(eid, d, tid);
     return { ok: true };
   }
@@ -389,12 +403,55 @@
     const row = ownEvent(eid, tid);
     if (scope === 'one' && occ && row.repeat === 'weekly') {
       if (!DB.event_exceptions.some(x => x.event_id === eid && x.day === occ)) DB.event_exceptions.push({ event_id: eid, day: occ });
+      DB.event_cancels = DB.event_cancels.filter(x => !(x.event_id === eid && x.day === occ));
     } else {
       DB.event_students = DB.event_students.filter(x => x.event_id !== eid);
       DB.event_exceptions = DB.event_exceptions.filter(x => x.event_id !== eid);
+      DB.event_cancels = DB.event_cancels.filter(x => x.event_id !== eid);
       DB.events = DB.events.filter(e => e.id !== eid);
     }
     return { ok: true };
+  }
+
+  /* ---------- cancel / restore one lecture (one occurrence only) ---------- */
+  // Counter rule ("عدد حصص" students): a lecture counts +1 when it finishes, unless it is cancelled.
+  // Cancelling one that was already counted takes the +1 back; restoring one that was skipped gives it back.
+  function cancelEffect(e, day, on) {
+    const key = occKey(e.id, day), from = on ? 'counted_keys' : 'skipped_keys', to = on ? 'skipped_keys' : 'counted_keys';
+    for (const x of DB.event_students) {
+      if (x.event_id !== e.id) continue;
+      const s = DB.students.find(y => y.id === x.student_id);
+      if (!s || s.calc !== 'lessons' || !(s[from] || []).includes(key)) continue;
+      s[from] = s[from].filter(k => k !== key); s[to] = keep([...(s[to] || []), key]);
+      s.lesson_count = Math.max(0, (+s.lesson_count || 0) + (on ? -1 : 1));
+    }
+  }
+  function setCancel(tid, eid, day, on) {
+    const e = ownEvent(eid, tid);
+    if (e.kind !== 'lecture') fail(400, 'يمكن إلغاء الحصص فقط');
+    const first = e.start.slice(0, 10); day = day || first;
+    let k; try { k = dayDiff(parseDate(day), parseDT(e.start)); } catch { fail(400, 'التاريخ غير صحيح'); }
+    const valid = e.repeat === 'weekly'
+      ? k >= 0 && k % 7 === 0 && (!e.repeat_until || day <= e.repeat_until) && !DB.event_exceptions.some(x => x.event_id === eid && x.day === day)
+      : day === first;
+    if (!valid) fail(404, 'الموعد غير موجود');
+    const has = DB.event_cancels.some(x => x.event_id === eid && x.day === day);
+    if (on === has) return false;
+    if (on) DB.event_cancels.push({ event_id: eid, day });
+    else DB.event_cancels = DB.event_cancels.filter(x => !(x.event_id === eid && x.day === day));
+    cancelEffect(e, day, on);
+    return true;
+  }
+  // one tap: cancel every lecture of a day that has not finished yet (undo = restore all cancelled ones of that day)
+  function cancelDay(tid, dayStr, undo) {
+    let a; try { a = parseDate(dayStr); } catch { fail(400, 'تاريخ غير صحيح'); }
+    const now = isoMin(new Date()); let n = 0;
+    for (const o of eventsBetween(tid, a, addDays(a, 1))) {
+      if (o.kind !== 'lecture') continue;
+      if (!undo && isoMin(new Date(parseDT(o.start).getTime() + o.duration * 60000)) <= now) continue; // already finished: not part of the day cancel
+      if (setCancel(tid, o.id, o.start.slice(0, 10), !undo)) n++;
+    }
+    return n;
   }
 
   /* ---------- settings / notifications / locations ---------- */
@@ -406,7 +463,7 @@
   }
   function notifications(tid) {
     const studs = studentsWithStatus(tid), now = new Date(), upcoming = [];
-    const evs = eventsOut(eventsBetween(tid, now, new Date(now.getTime() + 2 * 3600e3)).filter(e => e.reminder > 0));
+    const evs = eventsOut(eventsBetween(tid, now, new Date(now.getTime() + 2 * 3600e3)).filter(e => e.reminder > 0 && !e.cancelled));
     for (const e of evs) {
       const mins = Math.floor((parseDT(e.start) - now) / 60000);
       if (mins <= e.reminder) upcoming.push({ ...e, minutes: mins });
@@ -419,6 +476,7 @@
     const t = DB.teachers.find(x => x.id === tid);
     const events = DB.events.filter(e => e.teacher_id === tid).map(e => ({
       ...e, student_ids: DB.event_students.filter(x => x.event_id === e.id).map(x => x.student_id),
+      cancelled_days: DB.event_cancels.filter(x => x.event_id === e.id).map(x => x.day),
       exceptions: DB.event_exceptions.filter(x => x.event_id === e.id).map(x => x.day)
     }));
     const mine = DB.students.filter(s => s.teacher_id === tid);
@@ -443,7 +501,7 @@
       for (const s of d.students) {
         const id = nextId('students');
         smap[s.id] = id;
-        DB.students.push(normStudent({ ...s, id, teacher_id: tid, age: s.age ?? null, pay_type: s.pay_type || 'prepaid', fee: s.fee ?? 0,
+        DB.students.push(normStudent({ ...s, id, teacher_id: tid, counted_keys: [], skipped_keys: [], age: s.age ?? null, pay_type: s.pay_type || 'prepaid', fee: s.fee ?? 0,
           parent_name: s.parent_name || '', parent_phone: s.parent_phone || '', start_date: s.start_date || '', notes: s.notes || '',
           created_at: s.created_at || isoDate(new Date()) }));
         if (!s.name) throw new Error('bad');
@@ -462,6 +520,7 @@
           reminder: e.reminder ?? 15, repeat: e.repeat || 'none', repeat_until: e.repeat_until || '' });
         (e.student_ids || []).forEach(sid => { if (smap[sid] && !DB.event_students.some(x => x.event_id === id && x.student_id === smap[sid])) DB.event_students.push({ event_id: id, student_id: smap[sid] }); });
         (e.exceptions || []).forEach(day => { if (!DB.event_exceptions.some(x => x.event_id === id && x.day === day)) DB.event_exceptions.push({ event_id: id, day }); });
+        (e.cancelled_days || []).forEach(day => { if (!DB.event_cancels.some(x => x.event_id === id && x.day === day)) DB.event_cancels.push({ event_id: id, day }); });
       }
       (d.locations || []).forEach(n => { if (!DB.locations.some(l => l.teacher_id === tid && l.name === n)) DB.locations.push({ id: nextId('locations'), teacher_id: tid, name: n }); });
       const st = (d.settings || [])[0];
@@ -563,6 +622,9 @@
   route('POST', '/events', c => { const t = current(c); saveEvent(null, c.body, t.id); save(); return { ok: true }; });
   route('PUT', '/events/(?<id>\\d+)', c => { const t = current(c); const r = editEvent(J(c, 'id'), c.body, c.q.get('occ') || '', t.id); save(); return r; });
   route('DELETE', '/events/(?<id>\\d+)', c => { const t = current(c); const r = delEvent(J(c, 'id'), c.q.get('occ') || '', c.q.get('scope') || 'all', t.id); save(); return r; });
+  route('POST', '/events/cancel-day', c => { const t = current(c); const n = cancelDay(t.id, c.q.get('day') || '', c.q.get('undo') === '1'); save(); return { ok: true, changed: n }; });
+  route('POST', '/events/(?<id>\\d+)/cancel', c => { const t = current(c); setCancel(t.id, J(c, 'id'), c.q.get('occ') || '', true); save(); return { ok: true }; });
+  route('DELETE', '/events/(?<id>\\d+)/cancel', c => { const t = current(c); setCancel(t.id, J(c, 'id'), c.q.get('occ') || '', false); save(); return { ok: true }; });
   // settings, notifications, locations
   route('GET', '/settings', c => getSettings(current(c).id));
   route('PUT', '/settings', c => { const r = putSettings(current(c).id, c.body); save(); return r; });

@@ -49,6 +49,13 @@ If Google marks the Meet scope as sensitive for your project, the consent screen
 * **عدد حصص** — the counter goes +1 for every حصة (with the student) that has finished in the calendar. Counter = agreed number → مستحق الدفع; above it → متأخر. Confirming a payment subtracts the agreed number from the counter (e.g. 10 of 8 → 2 carried to the next cycle).
 * Students saved by the previous version keep the old calendar-month rules until their form is opened and saved once (the form pre-fills the date).
 
+## Cancelling lectures (v0.06)
+* **From the main tab (الرئيسية)**: "جدول اليوم" lists today's lectures, each with **إلغاء الحصة**. **إلغاء كل حصص اليوم** cancels every lecture of the day that has not finished yet, in one tap (the same button is on the الجدول day view). After that the button becomes **إعادة تفعيل حصص اليوم**.
+* A cancelled lecture is **not deleted**: it stays in the calendar shown disabled (gray, struck through, "ملغاة") and can be restored with **إعادة تفعيل**. A weekly lecture is cancelled for that day only, never the whole series. The lecture form also has إلغاء / إعادة تفعيل.
+* Cancelled lectures send no reminder notification and are kept inside the encrypted backup (`cancelled_days` per event; older backups still restore).
+* **Lesson counter ("عدد حصص")**: a lecture adds +1 after its end time **unless it is cancelled**. If it was already counted and is then cancelled, the +1 is taken back; restoring it gives the +1 back. Lectures added after the fact (their time had already passed when they were created) are never counted, as before.
+* **Schedule colors** (like Google Calendar / Teams): in the weekly view today is light green and earlier days are gray; lectures that already ended are light gray (also in the daily view); cancelled ones are lighter and struck through.
+
 ## Tests
 `npm test` runs the unit tests (payment cycles, lesson counter, encryption, migration of old data) with plain Node, no install needed.
 
