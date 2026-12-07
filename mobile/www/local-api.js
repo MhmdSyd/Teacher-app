@@ -215,10 +215,10 @@
     const prev = ym(prevLast);
     let start;
     try { start = parseDate(s.start_date || s.created_at); } catch { start = today; }
-    if (s.pay_type === 'postpaid') { // pays 25 -> end of month
+    if (s.pay_type === 'postpaid') { // pays during the last 5 days of the month
       if (start <= prevLast && !paid.has(prev)) return ['late', prev];
       if (paid.has(cur)) return ['paid', cur];
-      return [today.getDate() >= 25 ? 'due' : 'not_due', cur];
+      return [today.getDate() >= dim(today.getFullYear(), today.getMonth()) - 4 ? 'due' : 'not_due', cur];
     }
     // prepaid: pays 1 -> 5
     if (paid.has(cur)) return ['paid', cur];
@@ -227,7 +227,7 @@
   }
   /* monthly, anchored on a date: cycle k starts at cycle_day of month (cycle_ym + k).
      مقدم  : due during the first 5 days of the cycle, late afterwards.
-     مؤخر  : due from the 25th day of the cycle until it ends, late once the next cycle has started. */
+     مؤخر  : due during the LAST 5 days of the cycle, late once the next cycle has started. */
   const dim = (y, m0) => new Date(y, m0 + 1, 0).getDate();
   function cycleStart(s, k) {
     const [y, m] = s.cycle_ym.split('-').map(Number);
@@ -236,7 +236,8 @@
     return d;
   }
   const cycleKey = (s, k) => ym(cycleStart(s, k));
-  function monthlyStatus(s, paid, today) {
+  // paidOn (optional): Map month -> date the payment was made; only used to recognise a LATE payment (see postpaid below)
+  function monthlyStatus(s, paid, today, paidOn) {
     const [y, m] = s.cycle_ym.split('-').map(Number);
     let c = (today.getFullYear() * 12 + today.getMonth()) - (y * 12 + m - 1);
     while (cycleStart(s, c) > today) c--;
@@ -244,11 +245,17 @@
     const S = k => cycleStart(s, k);
     const out = (status, k, due) => ({ status, pay_month: cycleKey(s, k), due_date: due ? isoDate(due) : '', cycle_start: isoDate(S(k)) });
     if (s.pay_type === 'postpaid') {
-      if (c < 0) return out('not_due', 0, addDays(S(0), 24));
-      if (c >= 1 && !paid.has(cycleKey(s, c - 1))) return out('late', c - 1, null);
-      if (paid.has(cycleKey(s, c))) return out('paid', c, addDays(S(c + 1), 24));
-      const open = addDays(S(c), 24);
-      return today >= open ? out('due', c, addDays(S(c + 1), -1)) : out('not_due', c, open);
+      // the cycle is reference date -> same date next month (28..31 days); its LAST 5 DAYS are the payment window
+      const open = k => addDays(S(k + 1), -5);
+      if (c < 0) return out('not_due', 0, open(0));
+      if (c >= 1 && !paid.has(cycleKey(s, c - 1))) return out('late', c - 1, null);   // the previous cycle ended unpaid
+      if (paid.has(cycleKey(s, c))) return out('paid', c, open(c + 1));
+      // the previous cycle was paid AFTER it had ended (a late payment): the student shows "paid" immediately and
+      // stays paid until the last-5-days window of the current cycle opens. (A payment made on time, or the
+      // "last payment" date typed at setup, is not late: the new cycle simply starts as "not due".)
+      const pd = c >= 1 && paidOn && paidOn.get(cycleKey(s, c - 1));
+      if (pd && pd >= isoDate(S(c)) && today < open(c)) return out('paid', c - 1, open(c));
+      return today >= open(c) ? out('due', c, addDays(S(c + 1), -1)) : out('not_due', c, open(c));
     }
     if (c < 0) return out('not_due', 0, S(0));
     if (paid.has(cycleKey(s, c))) return out('paid', c, S(c + 1));
@@ -269,19 +276,24 @@
     else status = c > n ? 'late' : c === n ? 'due' : 'not_due';
     return { status, pay_month: 'L', due_date: '', cycle_start: '' };
   }
-  function statusFor(s, paid, today) {
+  function statusFor(s, paid, today, paidOn) {
     if (s.calc === 'lessons') return lessonsStatus(s);
     if (!s.anchor_kind) { const [status, pay_month] = paymentStatus(s, paid, today); return { status, pay_month, due_date: '', cycle_start: '' }; } // data from before v2
-    return monthlyStatus(s, paid, today);
+    return monthlyStatus(s, paid, today, paidOn);
   }
   const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   function studentsWithStatus(tid, onlyId) {
     const rows = DB.students.filter(s => s.teacher_id === tid && (!onlyId || s.id === onlyId)).sort(byName);
     const mine = new Set(DB.students.filter(s => s.teacher_id === tid).map(s => s.id));
     const pays = {};
-    DB.payments.forEach(p => { if (mine.has(p.student_id)) (pays[p.student_id] = pays[p.student_id] || new Set()).add(p.month); });
+    const dates = {}; // student -> Map(month -> payment date), real payments only (the typed-in "last payment" is not a late payment)
+    DB.payments.forEach(p => {
+      if (!mine.has(p.student_id)) return;
+      (pays[p.student_id] = pays[p.student_id] || new Set()).add(p.month);
+      if (p.source !== 'initial') { const m = (dates[p.student_id] = dates[p.student_id] || new Map()); if (!m.has(p.month) || p.paid_date < m.get(p.month)) m.set(p.month, p.paid_date); }
+    });
     const today = day0(new Date());
-    return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today) }));
+    return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today, dates[r.id]) }));
   }
   // +1 to the counter of every "number of lessons" student for each lesson that has finished in the calendar
   function processLessons(tid, now = new Date()) {

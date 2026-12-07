@@ -28,9 +28,10 @@ let n = 0; const ok = (name) => { n++; };
     assert.equal(st(pre, ['2026-12'], d(2027, 1, 2)).status, 'paid');
     assert.equal(st(pre, ['2026-12'], d(2027, 1, 9)).status, 'late');
     assert.equal(st(post, [], d(2026, 12, 26)).status, 'not_due');
-    r = st(post, [], d(2026, 12, 27)); assert.deepEqual([r.status, r.due_date], ['due', '2027-01-02']);
+    assert.equal(st(post, [], d(2026, 12, 28)).status, 'not_due');   // last 5 days of the cycle (3 Dec - 2 Jan) start on 29 Dec
+    r = st(post, [], d(2026, 12, 29)); assert.deepEqual([r.status, r.due_date], ['due', '2027-01-02']);
     r = st(post, [], d(2027, 1, 3)); assert.deepEqual([r.status, r.pay_month], ['late', '2026-12']);
-    r = st(post, ['2026-12'], d(2027, 1, 3)); assert.deepEqual([r.status, r.due_date], ['not_due', '2027-01-27']);
+    r = st(post, ['2026-12'], d(2027, 1, 3)); assert.deepEqual([r.status, r.due_date], ['not_due', '2027-01-29']);
     // day 31 clamps to month length, no drift
     const e = { pay_type: 'prepaid', cycle_ym: '2027-01', cycle_day: 31 };
     assert.equal(st(e, ['2027-01'], d(2027, 2, 27)).status, 'paid'); assert.equal(st(e, ['2027-01'], d(2027, 2, 28)).status, 'due');

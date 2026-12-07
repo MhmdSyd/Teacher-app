@@ -45,7 +45,7 @@ If Google marks the Meet scope as sensitive for your project, the consent screen
 
 ## Payments (how statuses are calculated)
 * **شهري** — the teacher enters the *last payment date* or the *first lesson date*; cycles repeat monthly from that date.
-  **مقدم**: مستحق الدفع during the first 5 days of each cycle, متأخر after that. **مؤخر**: مستحق الدفع from day 25 of the cycle until it ends, متأخر once the next cycle starts unpaid. Otherwise غير مستحق الدفع / تم الدفع.
+  **مقدم**: مستحق الدفع during the first 5 days of each cycle, متأخر after that. **مؤخر**: مستحق الدفع during the **last 5 days** of the cycle (the cycle runs from the reference date to the same date next month, 28–31 days); if a cycle is paid only after it has already ended (the student was متأخر), the student shows تم الدفع right away and stays so until the last-5-days window of the current cycle opens, متأخر once the next cycle starts unpaid. Otherwise غير مستحق الدفع / تم الدفع.
 * **عدد حصص** (v0.07) — the counter goes +1 for every حصة (with the student) that has finished in the calendar. The rules apply **only to students who have not paid**; a student who paid is "تم الدفع" immediately, at any counter value, and the payment history is never touched.
   * **مقدم**: counter 0–2 → مستحق الدفع, more than 2 → متأخر. When the counter reaches the number of lectures of the period (e.g. 8) it **resets to 0** and a new, unpaid cycle starts (extra lectures counted at once carry over: 7 + 3 → 2). A payment does not change the counter.
   * **مؤخر**: below the agreed number (e.g. 0–7) → غير مستحق الدفع, exactly the number → مستحق الدفع, above it → متأخر. Confirming a payment subtracts the agreed number from the counter (e.g. 17 of 8 → 9 carried, status تم الدفع).

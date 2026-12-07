@@ -166,7 +166,8 @@ function nextText(s) {
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   if (s.status === 'late') return 'عن شهر ' + monthOf(s.pay_month).toLocaleDateString(L, { month: 'long' });
   if (s.pay_type === 'prepaid') return s.status === 'due' ? `حتى 5 ${cur}` : `1 ${nxt}`;
-  return s.status === 'due' ? `حتى ${last} ${cur}` : s.status === 'paid' ? `25 ${nxt}` : `25 ${cur}`;
+  const open = (y, m) => new Date(y, m + 1, 0).getDate() - 4;   // postpaid: the last 5 days of the month
+  return s.status === 'due' ? `حتى ${last} ${cur}` : s.status === 'paid' ? `${open(now.getFullYear(), now.getMonth() + 1)} ${nxt}` : `${open(now.getFullYear(), now.getMonth())} ${cur}`;
 }
 const loadStudents = async () => { S.students = await api('/students'); S.late = S.students.filter(s => s.status === 'late').length; };
 const loadLocations = async () => { S.locations = await api('/locations'); };
@@ -483,7 +484,7 @@ SCREENS.sdet = async () => {
   const mlabel = ym => monthOf(ym).toLocaleDateString(L, { month: 'long', year: 'numeric' });
   const lessons = s.calc === 'lessons', dated = !lessons && !!s.cycle_start, f = x => dShort(new Date(x + 'T00:00'));
   const period = lessons ? `${s.fee} ج.م لكل ${s.lessons_per} حصص` : dated ? `${s.fee} ج.م شهرياً`
-    : (s.pay_type === 'prepaid' ? `${s.fee} ج.م شهرياً · الفترة 1–5 من الشهر` : `${s.fee} ج.م شهرياً · الفترة 25–آخر الشهر`);
+    : (s.pay_type === 'prepaid' ? `${s.fee} ج.م شهرياً · الفترة 1–5 من الشهر` : `${s.fee} ج.م شهرياً · الفترة آخر 5 أيام من الشهر`);
   const cur = lessons ? `الحصة ${s.lesson_count} من ${s.lessons_per}` : dated ? 'دورة ' + f(s.cycle_start) : mlabel(s.pay_month);
   const info = [s.qualification, s.address].filter(Boolean).map(esc).join(' · ');
   const legacy = s.parent_name || s.parent_phone;
