@@ -60,9 +60,9 @@ public class MuallimiNativePlugin extends Plugin {
         }
     }
 
-    private void authorize(String email, boolean interactive, TokenCb cb) {
+    private void authorize(String email, boolean interactive, boolean withMeet, TokenCb cb) {
         Activity act = getActivity();
-        Identity.getAuthorizationClient(act).authorize(DriveClient.request(email))
+        Identity.getAuthorizationClient(act).authorize(DriveClient.request(email, withMeet))
                 .addOnSuccessListener(r -> {
                     if (!r.hasResolution()) { cb.ok(r); return; }
                     if (!interactive) { cb.err("NEEDS_CONSENT", "يلزم تجديد تصريح Google"); return; }
@@ -78,10 +78,12 @@ public class MuallimiNativePlugin extends Plugin {
     }
 
     /** Gets a token (silently, or with the consent screen when interactive) then runs [work] on a background thread. */
-    private void withToken(PluginCall call, Work work) {
+    private void withToken(PluginCall call, Work work) { withToken(call, false, work); }
+
+    private void withToken(PluginCall call, boolean withMeet, Work work) {
         String email = call.getString("email", "");
         boolean interactive = Boolean.TRUE.equals(call.getBoolean("interactive", false));
-        authorize(email, interactive, new TokenCb() {
+        authorize(email, interactive, withMeet, new TokenCb() {
             @Override public void ok(AuthorizationResult r) {
                 new Thread(() -> {
                     try { work.run(r.getAccessToken()); }
@@ -95,7 +97,7 @@ public class MuallimiNativePlugin extends Plugin {
 
     @PluginMethod
     public void googleSignIn(PluginCall call) {
-        authorize("", true, new TokenCb() {
+        authorize("", true, false, new TokenCb() {
             @Override public void ok(AuthorizationResult r) {
                 new Thread(() -> {
                     try {
@@ -146,11 +148,25 @@ public class MuallimiNativePlugin extends Plugin {
         });
     }
 
-    /** Latest data snapshot, written by the app after each change; the nightly worker uploads it. */
+    @PluginMethod
+    public void meetCreate(PluginCall call) {
+        withToken(call, true, token -> {
+            JSObject o = new JSObject();
+            o.put("url", DriveClient.createMeet(token));
+            call.resolve(o);
+        });
+    }
+
+    /** Latest ENCRYPTED data snapshot, written by the app after each change; the nightly worker uploads it. Empty = delete it. */
     @PluginMethod
     public void saveSnapshot(PluginCall call) {
         String json = call.getString("json");
         if (json == null) { call.reject("no data", "ERROR"); return; }
+        if (json.isEmpty()) {
+            new File(getContext().getFilesDir(), BackupWorker.SNAPSHOT).delete();
+            call.resolve();
+            return;
+        }
         try {
             File tmp = new File(getContext().getFilesDir(), BackupWorker.SNAPSHOT + ".tmp");
             try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(json.getBytes("UTF-8")); }

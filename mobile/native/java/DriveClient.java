@@ -43,19 +43,23 @@ final class DriveClient {
         NeedsConsentException(PendingIntent i) { super("NEEDS_CONSENT"); intent = i; }
     }
 
-    static List<Scope> scopes() {
+    static final String MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created";
+    private static final String MEET = "https://meet.googleapis.com/v2/spaces";
+
+    static List<Scope> scopes(boolean withMeet) {
+        if (withMeet) return Arrays.asList(new Scope("openid"), new Scope("email"), new Scope("profile"), new Scope(DRIVE_FILE_SCOPE), new Scope(MEET_SCOPE));
         return Arrays.asList(new Scope("openid"), new Scope("email"), new Scope("profile"), new Scope(DRIVE_FILE_SCOPE));
     }
 
-    static AuthorizationRequest request(String email) {
-        AuthorizationRequest.Builder b = AuthorizationRequest.builder().setRequestedScopes(scopes());
+    static AuthorizationRequest request(String email, boolean withMeet) {
+        AuthorizationRequest.Builder b = AuthorizationRequest.builder().setRequestedScopes(scopes(withMeet));
         if (email != null && !email.isEmpty()) b.setAccount(new Account(email, "com.google"));
         return b.build();
     }
 
     /** Blocking. Must NOT be called on the main thread. */
     static String silentToken(Context ctx, String email) throws Exception {
-        AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(ctx).authorize(request(email)), 30, TimeUnit.SECONDS);
+        AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(ctx).authorize(request(email, false)), 30, TimeUnit.SECONDS);
         if (r.hasResolution()) throw new NeedsConsentException(r.getPendingIntent());
         return r.getAccessToken();
     }
@@ -80,7 +84,7 @@ final class DriveClient {
         if (code >= 400) {
             String msg = text.length() > 150 ? text.substring(0, 150) : text;
             try { msg = new JSONObject(text).getJSONObject("error").getString("message"); } catch (Exception ignore) { }
-            throw new DriveException(code, "Google Drive: " + msg);
+            throw new DriveException(code, "Google: " + msg);
         }
         return text;
     }
@@ -114,6 +118,20 @@ final class DriveClient {
                 id = new JSONObject(http("POST", DRIVE + "/files", token, "application/json", meta.toString().getBytes("UTF-8"))).getString("id");
             } else id = f.getString("id");
             http("PATCH", UPLOAD + "/files/" + id + "?uploadType=media", token, "application/json", json.getBytes("UTF-8"));
+        } catch (org.json.JSONException e) { throw new IOException(e); }
+    }
+
+    /** Creates a new Google Meet space that anyone with the link can join; returns its meetingUri. */
+    static String createMeet(String token) throws IOException, DriveException {
+        try {
+            String res;
+            try {
+                res = http("POST", MEET, token, "application/json", "{\"config\":{\"accessType\":\"OPEN\"}}".getBytes("UTF-8"));
+            } catch (DriveException e) {
+                if (e.code != 400) throw e; // accessType not allowed for this account: fall back to the default settings
+                res = http("POST", MEET, token, "application/json", "{}".getBytes("UTF-8"));
+            }
+            return new JSONObject(res).getString("meetingUri");
         } catch (org.json.JSONException e) { throw new IOException(e); }
     }
 

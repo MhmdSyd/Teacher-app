@@ -14,8 +14,9 @@ const dLong = d => d.toLocaleDateString(L, { weekday: 'long', day: 'numeric', mo
 const dShort = d => d.toLocaleDateString(L, { day: 'numeric', month: 'long' });
 const monthOf = ym => { const [y, m] = ym.split('-'); return new Date(+y, +m - 1, 1); };
 
-const STATUS = { paid: ['تم الدفع', 'g'], due: ['حان وقت الدفع', 'o'], late: ['متأخر', 'rd'], not_due: ['بانتظار الدفع', 'gr'] };
-const TYPE = { prepaid: 'مسبق الدفع', postpaid: 'آجل الدفع' };
+const STATUS = { paid: ['تم الدفع', 'g'], due: ['مستحق الدفع', 'o'], late: ['متأخر', 'rd'], not_due: ['غير مستحق الدفع', 'gr'] };
+const TYPE = { prepaid: 'مقدم', postpaid: 'مؤخر' };
+const CALC = { monthly: 'شهري', lessons: 'عدد حصص' };
 const badge = st => `<span class="bd ${STATUS[st][1]}">${STATUS[st][0]}</span>`;
 
 const S = {
@@ -59,7 +60,7 @@ function scheduleReminders() {
         if (!(e.reminder > 0)) continue;
         const at = new Date(new Date(e.start).getTime() - e.reminder * 60000);
         if (at <= now) continue;
-        const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'محاضرة');
+        const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'حصة');
         list.push({ id: 1 + list.length, title: 'موعد قادم', body: `موعدك القادم بعد ${e.reminder} دقيقة: ${who}`, schedule: { at, allowWhileIdle: true } });
         if (list.length >= 60) break;
       }
@@ -87,6 +88,27 @@ function confirmDlg(title, body) {
     m.querySelector('#dno').focus();
   });
 }
+function passwordDlg(title, body, o = {}) { // resolves to the password, or null when cancelled
+  return new Promise(res => {
+    const m = document.createElement('div'); m.className = 'm';
+    m.innerHTML = `<div class="c" role="dialog" aria-modal="true"><b style="font-size:18px">${esc(title)}</b><span class="t">${esc(body)}</span>
+      <input class="i" id="pw1" type="password" dir="ltr" style="text-align:right" autocomplete="off" placeholder="كلمة السر" aria-label="كلمة السر">
+      ${o.confirm ? '<input class="i" id="pw2" type="password" dir="ltr" style="text-align:right" autocomplete="off" placeholder="أعد كتابة كلمة السر" aria-label="تأكيد كلمة السر">' : ''}
+      <div class="err" id="pwe" role="alert"></div>
+      <div class="r"><button class="b" id="dok" style="flex:1">تأكيد</button><button class="s" id="dno" style="flex:1">إلغاء</button></div></div>`;
+    app.appendChild(m); m.querySelector('#pw1').focus();
+    const e = t => m.querySelector('#pwe').textContent = t;
+    m.querySelector('#dok').onclick = () => {
+      const v = m.querySelector('#pw1').value;
+      if (!v && !o.optional) return e('أدخل كلمة السر');
+      if (o.confirm && v.length < 8) return e('كلمة السر 8 أحرف على الأقل');
+      if (o.confirm && v !== m.querySelector('#pw2').value) return e('كلمتا السر غير متطابقتين');
+      m.remove(); res(v);
+    };
+    m.querySelector('#dno').onclick = () => { m.remove(); res(null); };
+  });
+}
+const restorePassword = () => passwordDlg('كلمة سر النسخة', 'أدخل كلمة السر التي شُفّرت بها النسخة الاحتياطية (اتركها فارغة للنسخ القديمة غير المشفّرة).', { optional: true });
 function choiceDlg(title, body, opts) { // opts: [[label, value, css]]
   return new Promise(res => {
     const m = document.createElement('div'); m.className = 'm';
@@ -104,16 +126,21 @@ const fld = (label, id, o = {}) => `<label class="l" for="${id}">${label}</label
     : `<input class="i" id="${id}" type="${o.type || 'text'}" value="${esc(o.val)}" ${o.ph ? `placeholder="${o.ph}"` : ''} ${o.dir ? 'dir="ltr" style="text-align:right"' : ''} ${o.min != null ? `min="${o.min}"` : ''}>`);
 const remSelect = (id, val) => `<select class="i" id="${id}">${[[0, 'بدون'], [5, '5 دقائق'], [10, '10 دقائق'], [15, '15 دقيقة'], [30, '30 دقيقة']]
   .map(([v, t]) => `<option value="${v}" ${+val === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
-const evTitle = e => e.kind === 'busy' ? 'وقت مشغول: ' + (e.title || '') : (e.title || 'محاضرة');
+const evTitle = e => e.kind === 'busy' ? 'وقت مشغول: ' + (e.title || '') : (e.title || (e.students.length === 1 ? e.students[0].name : 'حصة'));
 const evWho = e => e.kind === 'busy' ? 'شخصي' : (e.students.map(s => s.name).join('، ') || '—');
 const evKind = e => e.kind === 'busy' ? 'مشغول' : (e.students.length > 1 ? 'مجموعة' : 'فردي');
 const evCard = e => `<div class="c tap" data-ev="${e.id}" style="border-right:6px solid ${e.kind === 'busy' ? '#8AA09D' : '#0F766E'}">
   <div class="r"><b>${esc(evTitle(e))}</b><span class="t">${tm(new Date(e.start))}</span></div>
-  <span class="t">${esc(evWho(e))} · ${e.duration} د · ${evKind(e)}${e.repeat === 'weekly' ? ' · ↻ أسبوعي' : ''}</span>
+  <span class="t">${esc(evWho(e))} · ${e.duration} د · ${evKind(e)}${e.location ? ' · ' + esc(e.location) : ''}${e.repeat === 'weekly' ? ' · ↻ أسبوعي' : ''}</span>
   ${e.link ? `<a class="link" href="${esc(e.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`;
-const newLink = () => 'https://meet.jit.si/' + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 function nextText(s) {
+  if (s.calc === 'lessons') return `الحصة ${s.lesson_count} من ${s.lessons_per}`;
+  if (s.cycle_start) { // monthly, counted from a date
+    const f = x => dShort(new Date(x + 'T00:00'));
+    if (s.status === 'late') return 'عن دورة ' + f(s.cycle_start);
+    return s.status === 'due' ? 'حتى ' + f(s.due_date) : f(s.due_date);
+  }
   const now = new Date(), cur = now.toLocaleDateString(L, { month: 'long' });
   const nxt = new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleDateString(L, { month: 'long' });
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -166,25 +193,53 @@ SCREENS.home = async () => {
   const need = S.students.filter(s => s.status === 'due' || s.status === 'late').length;
   return [`${hdr('مرحباً أ. ' + esc((S.me.name || localStorage.getItem('name') || '')), { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
   <div class="sc">
-    <div class="r"><div class="c" style="flex:1"><span class="t">محاضرات اليوم</span><b style="font-size:26px">${lectures.length}</b></div>
+    <div class="r"><div class="c" style="flex:1"><span class="t">حصص اليوم</span><b style="font-size:26px">${lectures.length}</b></div>
       <div class="c tap" style="flex:1" data-go="pay"><span class="t">طلاب بحاجة للدفع</span><b style="font-size:26px;color:${need ? '#991B1B' : 'inherit'}">${need}</b></div></div>
-    <div class="l">المحاضرة القادمة</div>
+    <div class="l">الحصة القادمة</div>
     ${next ? `<div class="c" style="border-right:6px solid #0F766E"><b>${esc(evTitle(next))}</b>
-      <span class="t">${tm(new Date(next.start))} · ${next.duration} دقيقة · ${esc(evWho(next))}</span>
+      <span class="t">${tm(new Date(next.start))} · ${next.duration} دقيقة · ${esc(evWho(next))}${next.location ? ' · ' + esc(next.location) : ''}</span>
       ${next.link ? `<a class="b" style="min-height:40px;margin-top:6px" href="${esc(next.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`
-      : '<div class="c t">لا توجد محاضرات قادمة اليوم</div>'}
-    <div class="r"><button class="s" style="flex:1" data-go="lecture">+ محاضرة</button><button class="s" style="flex:1" data-go="busy">+ وقت مشغول</button></div>
+      : '<div class="c t">لا توجد حصص قادمة اليوم</div>'}
+    <div class="r"><button class="s" style="flex:1" data-go="lecture">+ حصة</button><button class="s" style="flex:1" data-go="busy">+ وقت مشغول</button></div>
   </div>`];
 };
 
 /* ---------- schedule ---------- */
+const HH = 72; // px per hour in the daily calendar
+function calGrid(evs, isToday) {
+  const items = evs.map(e => { const st = new Date(e.start), a = st.getHours() * 60 + st.getMinutes(); return { e, a, b: Math.min(1440, a + Math.max(15, e.duration)) }; })
+    .sort((x, y) => x.a - y.a || y.b - x.b);
+  let cluster = [], end = 0;
+  const flush = () => { const n = Math.max(...cluster.map(i => i.col)) + 1; cluster.forEach(i => i.n = n); cluster = []; };
+  for (const it of items) { // side-by-side columns for overlapping events
+    if (cluster.length && it.a >= end) { flush(); end = 0; }
+    const used = cluster.filter(c => c.b > it.a).map(c => c.col);
+    let col = 0; while (used.includes(col)) col++;
+    it.col = col; cluster.push(it); end = Math.max(end, it.b);
+  }
+  if (cluster.length) flush();
+  const lines = Array.from({ length: 24 }, (_, h) => `<div class="hr" style="top:${h * HH}px"><span>${h ? tm(new Date(2000, 0, 1, h)) : ''}</span></div>`).join('');
+  const blocks = items.map(({ e, a, b, col, n }) => {
+    const h = (b - a) * HH / 60, st = new Date(e.start), en = new Date(st.getTime() + e.duration * 60000);
+    return `<div class="ce ${e.kind === 'busy' ? 'busy' : ''}" data-ev="${e.id}" style="top:${a * HH / 60}px;height:${Math.max(18, h - 2)}px;right:${col / n * 100}%;width:calc(${100 / n}% - 3px)">
+      <b>${esc(evTitle(e))}${e.repeat === 'weekly' ? ' ↻' : ''}</b>
+      ${h >= 34 ? `<span>${tm(st)} - ${tm(en)}${e.location ? ' · ' + esc(e.location) : ''}</span>` : ''}
+      ${h >= 52 && e.link ? `<a class="cl" href="${esc(e.link)}" target="_blank" rel="noopener">فتح رابط الاجتماع</a>` : ''}</div>`;
+  }).join('');
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const scrollMin = items.length ? items[0].a : (isToday ? Math.max(0, nowMin - 60) : 7 * 60);
+  return { html: `<div class="cal" id="cal"><div class="cal-in" style="height:${24 * HH}px">${lines}<div class="cal-ev">${blocks}</div>
+    ${isToday ? `<div class="now" id="nowLine" style="top:${nowMin * HH / 60}px"></div>` : ''}</div></div>`, scrollTop: Math.max(0, scrollMin * HH / 60 - 30) };
+}
+let nowTimer = null;
 SCREENS.day = async () => {
   const wk = S.view === 'week', from = wk ? weekStart(S.day) : day0(S.day), to = addDays(from, wk ? 7 : 1);
   const evs = S.events = await api(`/events?from=${ymd(from)}&to=${ymd(to)}`);
   const label = wk ? `${dShort(from)} - ${dShort(addDays(to, -1))}` : dLong(from);
-  let body;
+  let body, grid = null;
   if (!wk) {
-    body = evs.length ? evs.map(evCard).join('') : `<div class="c empty"><b>لا توجد محاضرات في هذا اليوم</b><span class="t">ابدأ بجدولة محاضرة جديدة لطلابك</span><button class="b" data-go="lecture" style="margin-top:8px">+ إضافة محاضرة</button></div>`;
+    grid = calGrid(evs, ymd(from) === ymd(new Date()));
+    body = (evs.length ? '' : '<div class="t" style="text-align:center">لا توجد حصص في هذا اليوم</div>') + grid.html;
   } else {
     body = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(from, i), k = ymd(d), list = evs.filter(e => e.start.startsWith(k));
@@ -193,8 +248,8 @@ SCREENS.day = async () => {
     }).join('');
   }
   return [`${hdr('الجدول', { act: `<span class="r" style="gap:6px"><button class="ch ${wk ? 'ghost' : ''}" data-v="day">يومي</button><button class="ch ${wk ? '' : 'ghost'}" data-v="week">أسبوعي</button></span>` })}
-  <div class="sc"><div class="r"><button class="ch" id="prev">السابق ›</button><b>${label}</b><button class="ch" id="next">‹ التالي</button></div>
-  <div class="r"><button class="link" id="today">اليوم</button><button class="link" data-go="lecture">+ محاضرة</button><button class="link" data-go="busy">+ وقت مشغول</button></div>${body}</div>`,
+  <div class="sc" ${wk ? '' : 'style="overflow:hidden"'}><div class="r"><button class="ch" id="prev">السابق ›</button><b>${label}</b><button class="ch" id="next">‹ التالي</button></div>
+  <div class="r"><button class="link" id="today">اليوم</button><button class="link" data-go="lecture">+ حصة</button><button class="link" data-go="busy">+ وقت مشغول</button></div>${body}</div>`,
   () => {
     app.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { S.view = b.dataset.v; render(); });
     const step = wk ? 7 : 1;
@@ -202,6 +257,11 @@ SCREENS.day = async () => {
     $('next').onclick = () => { S.day = addDays(S.day, step); render(); };
     $('today').onclick = () => { S.day = new Date(); render(); };
     app.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { S.day = new Date(b.dataset.day + 'T00:00'); S.view = 'day'; render(); });
+    clearInterval(nowTimer);
+    if (grid) {
+      $('cal').scrollTop = grid.scrollTop;
+      nowTimer = setInterval(() => { const l = $('nowLine'); if (!l) return clearInterval(nowTimer); const n = new Date(); l.style.top = (n.getHours() * 60 + n.getMinutes()) * HH / 60 + 'px'; }, 60000);
+    }
   }];
 };
 
@@ -220,40 +280,58 @@ async function deleteEvent() {
   } else if (!await confirmDlg('حذف الموعد', 'سيتم حذف هذا الموعد نهائياً.')) return;
   await api(`/events/${S.ev.id}?occ=${S.ev.occ}&scope=${scope}`, 'DELETE'); toast('تم الحذف'); go('day');
 }
+const DURS = [15, 30, 45, 60];
 SCREENS.lecture = async () => {
   await Promise.all([loadStudents(), loadLocations()]);
   const e = S.ev, now = new Date();
   const sel = new Set(e ? e.students.map(s => s.id) : []);
-  const names = S.locations.map(l => l.name); if (e && e.title && !names.includes(e.title)) names.push(e.title);
-  const cur = e ? e.title : '';
+  const names = Object.fromEntries(S.students.map(s => [s.id, s.name]));
+  const autoName = ids => ids.length === 1 ? (names[ids[0]] || '') : ''; // one student: his name is the default title
+  const locs = S.locations.map(l => l.name); if (e && e.location && !locs.includes(e.location)) locs.push(e.location);
+  const dur = e ? e.duration : 30, custom = !DURS.includes(dur);
   const e0 = e;
-  return [`${hdr(e ? 'تعديل محاضرة' : 'محاضرة جديدة', { back: 'day' })}
+  return [`${hdr(e ? 'تعديل حصة' : 'حصة جديدة', { back: 'day' })}
   <div class="sc">
-    <label class="l" for="fl">العنوان</label>
-    <div class="r"><select class="i" id="fl"><option value="">بدون عنوان</option>${names.map(n => `<option ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <button class="s" id="addLoc" type="button" style="min-height:44px" aria-label="إضافة خيار عنوان">+</button></div>
     <div class="l">الطلاب (فردي أو مجموعة)</div>
     <div class="wrap" id="chips">${S.students.length ? S.students.map(s => `<button type="button" class="ch ${sel.has(s.id) ? 'sel' : ''}" data-sid="${s.id}" aria-pressed="${sel.has(s.id)}">${esc(s.name)}</button>`).join('') : '<span class="t">أضف طلاباً أولاً من صفحة الطلاب</span>'}</div>
+    ${fld('عنوان الحصة', 'ftl', { val: e ? (e.title || autoName([...sel])) : '', ph: 'اسم الطالب أو عنوان الحصة' })}
+    <label class="l" for="fl">العنوان</label>
+    <div class="r"><select class="i" id="fl"><option value="">بدون عنوان</option>${locs.map(n => `<option ${e && n === e.location ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+      <button class="s" id="addLoc" type="button" style="min-height:44px" aria-label="إضافة خيار عنوان">+</button></div>
     <div class="r"><div style="flex:1">${fld('التاريخ', 'fd', { type: 'date', val: e ? e.start.slice(0, 10) : ymd(S.day) })}</div>
-      <div style="flex:1">${fld('البداية', 'ft', { type: 'time', val: e ? e.start.slice(11, 16) : `${pad(Math.min(23, now.getHours() + 1))}:00` })}</div>
-      <div style="flex:1">${fld('المدة (د)', 'fdu', { type: 'number', val: e ? e.duration : 60, min: 5 })}</div></div>
+      <div style="flex:1">${fld('البداية', 'ft', { type: 'time', val: e ? e.start.slice(11, 16) : `${pad(Math.min(23, now.getHours() + 1))}:00` })}</div></div>
+    <label class="l" for="fdu">المدة</label>
+    <div class="r"><select class="i" id="fdu">${DURS.map(v => `<option value="${v}" ${!custom && dur === v ? 'selected' : ''}>${v} دقيقة</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>قيمة أخرى…</option></select>
+      <input class="i" id="fduc" type="number" min="5" inputmode="numeric" placeholder="بالدقائق" aria-label="مدة الحصة بالدقائق" value="${custom ? dur : ''}" style="${custom ? '' : 'display:none'}"></div>
     <div class="l">التكرار</div>
     <div class="seg" id="rep"><button type="button" data-r="weekly" class="${(e ? e.repeat : 'weekly') === 'weekly' ? 'act' : ''}">متكرر أسبوعياً</button><button type="button" data-r="none" class="${e && e.repeat !== 'weekly' ? 'act' : ''}">مرة واحدة</button></div>
     <div id="repX" style="display:flex;flex-direction:column;gap:6px"><div class="t" id="repHint"></div>
       ${fld('ينتهي في (اختياري)', 'fu', { type: 'date', val: e ? e.repeat_until : '' })}
       ${e && e.repeat === 'weekly' ? '<div class="t">التعديل يُطبَّق على هذا الموعد وما بعده.</div>' : ''}</div>
     <div class="l">رابط الاجتماع</div>
-    <div class="r"><button class="s" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px">إنشاء رابط جديد</button></div>
+    <div class="r"><button class="s" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط Google Meet</button></div>
     <input class="i" id="flk" dir="ltr" style="text-align:right" placeholder="الصق رابطاً أو اختر من الأعلى" value="${esc(e ? e.link : '')}" aria-label="رابط الاجتماع">
     <label class="l" for="fr">التنبيه قبل الموعد</label>${remSelect('fr', e ? e.reminder : S.settings.default_reminder)}
     <div class="err" id="err" role="alert"></div>
-    <div style="flex:1"></div><button class="b" id="save">حفظ المحاضرة</button>${e ? '<button class="s danger" id="del">حذف الموعد</button>' : ''}
+    <div style="flex:1"></div><button class="b" id="save">حفظ الحصة</button>${e ? '<button class="s danger" id="del">حذف الموعد</button>' : ''}
   </div>`,
   () => {
-    $('chips').querySelectorAll('[data-sid]').forEach(b => b.onclick = () => { b.classList.toggle('sel'); b.setAttribute('aria-pressed', b.classList.contains('sel')); });
-    const mode = on => { $('lmSaved').className = on === 's' ? 'b' : 's'; $('lmNew').className = on === 'n' ? 'b' : 's'; ['lmSaved', 'lmNew'].forEach(i => $(i).style.cssText = 'flex:1;min-height:44px'); };
+    let touched = !!(e0 && e0.title);
+    $('ftl').oninput = () => { touched = true; };
+    const picked = () => [...$('chips').querySelectorAll('.sel')].map(b => +b.dataset.sid);
+    $('chips').querySelectorAll('[data-sid]').forEach(b => b.onclick = () => {
+      b.classList.toggle('sel'); b.setAttribute('aria-pressed', b.classList.contains('sel'));
+      if (!touched) $('ftl').value = autoName(picked());
+    });
+    $('fdu').onchange = () => { const c = $('fdu').value === 'custom'; $('fduc').style.display = c ? '' : 'none'; if (c) $('fduc').focus(); };
+    const mode = on => { $('lmSaved').className = on === 's' ? 'b' : 's'; $('lmNew').className = on === 'n' ? 'b' : 's'; $('lmSaved').style.cssText = 'flex:1;min-height:44px'; $('lmNew').style.cssText = 'flex:1;min-height:44px;font-size:14px'; };
     $('lmSaved').onclick = () => { if (!S.settings.permanent_link) toast('لم تحفظ رابطاً بعد. أضفه من الإعدادات.', 'warn'); $('flk').value = S.settings.permanent_link || ''; mode('s'); };
-    $('lmNew').onclick = () => { $('flk').value = newLink(); mode('n'); };
+    $('lmNew').onclick = async () => {
+      const b = $('lmNew'), txt = b.textContent; b.disabled = true; b.textContent = 'جارٍ الإنشاء…';
+      try { const r = await api('/meet/new', 'POST'); $('flk').value = r.url; mode('n'); toast('تم إنشاء رابط Google Meet', 'ok'); }
+      catch (x) { toast(x.message, 'warn'); }
+      b.disabled = false; b.textContent = txt;
+    };
     $('flk').oninput = () => mode('');
     let rep = e0 ? e0.repeat : 'weekly';
     const paintRep = () => {
@@ -265,13 +343,15 @@ SCREENS.lecture = async () => {
     $('rep').querySelectorAll('[data-r]').forEach(b => b.onclick = () => { rep = b.dataset.r; paintRep(); });
     $('fd').onchange = paintRep; paintRep();
     $('addLoc').onclick = async () => {
-      const n = (prompt('اسم الخيار الجديد') || '').trim(); if (!n) return;
+      const n = (prompt('اسم العنوان الجديد') || '').trim(); if (!n) return;
       try { await api('/locations', 'POST', { name: n }); await loadLocations(); const o = document.createElement('option'); o.textContent = n; $('fl').appendChild(o); $('fl').value = n; }
       catch (x) { toast(x.message, 'warn'); }
     };
     $('save').onclick = () => {
       if (!$('fd').value || !$('ft').value) return err('اختر التاريخ والوقت');
-      saveEvent({ kind: 'lecture', title: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: +$('fdu').value || 60, link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', student_ids: [...$('chips').querySelectorAll('.sel')].map(b => +b.dataset.sid) });
+      const dv = $('fdu').value === 'custom' ? +$('fduc').value : +$('fdu').value;
+      if (!(dv >= 5)) return err('مدة الحصة 5 دقائق على الأقل');
+      saveEvent({ kind: 'lecture', title: $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', student_ids: picked() });
     };
     if ($('del')) $('del').onclick = deleteEvent;
   }];
@@ -303,18 +383,18 @@ SCREENS.busy = async () => {
 
 /* ---------- students ---------- */
 const stCard = s => `<div class="c tap" data-sd="${s.id}"><div class="r"><b>${esc(s.name)}</b>${badge(s.status)}</div>
-  <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م · ${TYPE[s.pay_type]} · القادم: ${nextText(s)}</span></div>`;
+  <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]} · القادم: ${nextText(s)}</span></div>`;
 function stList() {
   const list = S.students.filter(s => (S.filter === 'all' || s.status === S.filter) && s.name.includes(S.q.trim()));
   $('stList').innerHTML = !S.students.length
-    ? `<div class="c empty"><b>لم تضف أي طالب بعد</b><span class="t">أضف طلابك لتبدأ بجدولة المحاضرات ومتابعة المدفوعات</span><button class="b" data-go="sform" style="margin-top:8px">+ إضافة أول طالب</button></div>`
+    ? `<div class="c empty"><b>لم تضف أي طالب بعد</b><span class="t">أضف طلابك لتبدأ بجدولة الحصص ومتابعة المدفوعات</span><button class="b" data-go="sform" style="margin-top:8px">+ إضافة أول طالب</button></div>`
     : list.map(stCard).join('') || '<div class="c t">لا توجد نتائج</div>';
   $('stList').querySelectorAll('[data-sd]').forEach(b => b.onclick = () => go('sdet', { cur: +b.dataset.sd }));
   $('stList').querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 }
 SCREENS.students = async () => {
   await loadStudents();
-  const F = [['all', 'الكل'], ['paid', 'تم الدفع'], ['due', 'حان وقت الدفع'], ['late', 'متأخر']];
+  const F = [['all', 'الكل'], ['paid', 'تم الدفع'], ['due', 'مستحق الدفع'], ['late', 'متأخر']];
   return [`${hdr('الطلاب', { act: '<button class="ch" data-go="sform">+ إضافة</button>' })}
   <div class="sc"><input class="i" id="q" placeholder="ابحث باسم الطالب…" aria-label="بحث" value="${esc(S.q)}">
   <div class="wrap" id="fl">${F.map(([k, l]) => `<button class="ch ${S.filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
@@ -330,21 +410,30 @@ SCREENS.sdet = async () => {
   const s = S.students.find(x => x.id === S.cur); if (!s) { S.screen = 'students'; return SCREENS.students(); }
   const pays = await api(`/students/${s.id}/payments`);
   const mlabel = ym => monthOf(ym).toLocaleDateString(L, { month: 'long', year: 'numeric' });
-  const period = s.pay_type === 'prepaid' ? 'الفترة 1–5 من الشهر' : 'الفترة 25–آخر الشهر';
+  const lessons = s.calc === 'lessons', dated = !lessons && !!s.cycle_start, f = x => dShort(new Date(x + 'T00:00'));
+  const period = lessons ? `${s.fee} ج.م لكل ${s.lessons_per} حصص` : dated ? `${s.fee} ج.م شهرياً`
+    : (s.pay_type === 'prepaid' ? `${s.fee} ج.م شهرياً · الفترة 1–5 من الشهر` : `${s.fee} ج.م شهرياً · الفترة 25–آخر الشهر`);
+  const cur = lessons ? `الحصة ${s.lesson_count} من ${s.lessons_per}` : dated ? 'دورة ' + f(s.cycle_start) : mlabel(s.pay_month);
+  const info = [s.qualification, s.address].filter(Boolean).map(esc).join(' · ');
+  const legacy = s.parent_name || s.parent_phone;
   return [`${hdr(esc(s.name), { back: 'students' }).replace('<span></span></div>', '<button class="bk" id="edit">تعديل</button></div>')}
   <div class="sc"><div class="c"><div class="r"><span class="t">الحالة</span>${badge(s.status)}</div>
-    <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م شهرياً · ${TYPE[s.pay_type]} · ${period}</span></div>
-  ${s.parent_name || s.parent_phone ? `<div class="c"><span class="t">ولي الأمر</span><b>${esc(s.parent_name) || '-'}</b>${s.parent_phone ? `<a class="link" dir="ltr" style="text-align:right" href="tel:${esc(s.parent_phone)}">${esc(s.parent_phone)}</a>` : ''}</div>` : ''}
+    <span class="t">${s.age ?? '-'} سنة · ${period} · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]}</span>
+    ${lessons ? `<b>الحصة ${s.lesson_count} من ${s.lessons_per}</b>` : dated ? `<span class="t">${s.status === 'late' ? 'متأخر عن' : s.status === 'due' ? 'آخر موعد' : 'الدفعة القادمة'}: ${s.status === 'late' ? f(s.cycle_start) : f(s.due_date)}</span>` : ''}</div>
+  ${info || s.phone ? `<div class="c"><span class="t">بيانات الطالب</span>${info ? `<b>${info}</b>` : ''}${s.phone ? `<a class="link" dir="ltr" style="text-align:right" href="tel:${esc(s.phone)}">${esc(s.phone)}</a>` : ''}</div>` : ''}
+  ${legacy ? `<div class="c"><span class="t">ولي الأمر</span><b>${esc(s.parent_name) || '-'}</b>${s.parent_phone ? `<a class="link" dir="ltr" style="text-align:right" href="tel:${esc(s.parent_phone)}">${esc(s.parent_phone)}</a>` : ''}</div>` : ''}
   ${s.notes ? `<div class="c"><span class="t">ملاحظات</span>${esc(s.notes)}</div>` : ''}
   <div class="l">سجل المدفوعات</div>
-  ${s.status !== 'paid' ? `<div class="c"><div class="r"><span>${mlabel(s.pay_month)}</span>${badge(s.status)}</div></div>` : ''}
-  ${pays.map(p => `<div class="c"><div class="r"><span>${mlabel(p.month)} · ${dShort(new Date(p.paid_date + 'T00:00'))}</span><span class="bd g">تم الدفع</span></div></div>`).join('')}
+  ${s.status !== 'paid' ? `<div class="c"><div class="r"><span>${cur}</span>${badge(s.status)}</div></div>` : ''}
+  ${pays.map(p => `<div class="c"><div class="r"><span>${p.lessons ? `دفعة ${p.lessons} حصص` : (dated || /^\d{4}-\d{2}$/.test(p.month) ? mlabel(p.month) : '')} · ${dShort(new Date(p.paid_date + 'T00:00'))}</span><span class="bd g">تم الدفع</span></div></div>`).join('')}
   <div style="flex:1"></div>
   ${s.status !== 'paid' ? '<button class="b" id="pay">تسجيل دفعة</button>' : ''}<button class="s danger" id="del">حذف الطالب</button></div>`,
   () => {
     $('edit').onclick = () => go('sform', { edit: s });
     if ($('pay')) $('pay').onclick = async () => {
-      if (!await confirmDlg('تأكيد تسجيل الدفعة', `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وتغيير الحالة إلى تم الدفع.`)) return;
+      const body = lessons ? `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وخصم ${s.lessons_per} حصص من العداد (الحصة ${s.lesson_count}) وبدء دورة جديدة.`
+        : `سيتم تسجيل دفعة ${s.name} بقيمة ${s.fee} ج.م وتغيير الحالة إلى تم الدفع.`;
+      if (!await confirmDlg('تأكيد تسجيل الدفعة', body)) return;
       try { await api(`/students/${s.id}/pay`, 'POST', { amount: s.fee }); toast('تم تسجيل الدفعة', 'ok'); checkNotifs(); render(); } catch (x) { toast(x.message, 'warn'); }
     };
     $('del').onclick = async () => {
@@ -355,20 +444,43 @@ SCREENS.sdet = async () => {
 };
 SCREENS.sform = async () => {
   const s = S.edit || {};
+  const isOld = s.id && !s.anchor_kind && s.calc !== 'lessons'; // saved before payment dates existed
   return [`${hdr(S.edit ? 'تعديل طالب' : 'طالب جديد', { back: S.edit ? 'sdet' : 'students' })}
-  <div class="sc">${fld('الاسم', 'sn', { val: s.name })}${fld('العمر', 'sa', { type: 'number', val: s.age, min: 1 })}
-  ${fld('المبلغ الشهري (ج.م)', 'sf', { type: 'number', val: s.fee ?? '', min: 0 })}
+  <div class="sc">${fld('الاسم', 'sn', { val: s.name })}${fld('السن', 'sa', { type: 'number', val: s.age, min: 1 })}
+  ${fld('المؤهل', 'sq', { val: s.qualification })}${fld('العنوان', 'sad', { val: s.address })}
+  ${fld('رقم الموبايل', 'sph', { val: s.phone, dir: 1, type: 'tel' })}
+  ${fld('المبلغ (ج.م)', 'sf', { type: 'number', val: s.fee ?? '', min: 0 })}
+  <div class="l">طريقة الحساب</div>
+  <div class="r"><button type="button" class="b" id="cm" style="flex:1;min-height:44px">شهري</button><button type="button" class="s" id="cl" style="flex:1;min-height:44px">عدد حصص</button></div>
   <div class="l">نوع الدفع</div>
-  <div class="r"><button type="button" class="b" id="tp" style="flex:1;min-height:44px">مسبق الدفع (1–5)</button><button type="button" class="s" id="tq" style="flex:1;min-height:44px">آجل الدفع (25–آخر الشهر)</button></div>
-  ${fld('اسم ولي الأمر (اختياري)', 'sp', { val: s.parent_name })}${fld('رقم ولي الأمر (اختياري)', 'sph', { val: s.parent_phone, dir: 1 })}
-  ${fld('تاريخ البدء (اختياري)', 'ss', { type: 'date', val: s.start_date })}${fld('ملاحظات (اختياري)', 'sno', { val: s.notes, area: 1 })}
+  <div class="r"><button type="button" class="b" id="tp" style="flex:1;min-height:44px">مقدم</button><button type="button" class="s" id="tq" style="flex:1;min-height:44px">مؤخر</button></div>
+  <div id="mBox" style="display:flex;flex-direction:column;gap:6px">
+    <div class="l">يُحسب موعد الدفع من</div>
+    <div class="r"><button type="button" class="b" id="k2" style="flex:1;min-height:44px">تاريخ أول حصة</button><button type="button" class="s" id="k1" style="flex:1;min-height:44px">تاريخ آخر دفعة</button></div>
+    ${fld('التاريخ (مطلوب)', 'sdt', { type: 'date', val: s.anchor_date || (isOld ? (s.start_date || s.created_at) : '') })}
+    <div class="t" id="mHint"></div></div>
+  <div id="lBox" style="display:none;flex-direction:column;gap:6px">
+    ${fld('عدد الحصص في الدورة', 'slp', { type: 'number', val: s.lessons_per ?? 8, min: 1 })}
+    ${fld('رقم الحصة الحالية / الأخيرة', 'slc', { type: 'number', val: s.lesson_count ?? 0, min: 0 })}
+    <div class="t">مثال: 3 من 8. يزيد العداد تلقائياً مع كل حصة تنتهي في الجدول، وعند الوصول للعدد المتفق عليه تصبح الحالة «مستحق الدفع».</div></div>
+  ${fld('ملاحظات (اختياري)', 'sno', { val: s.notes, area: 1 })}
   <div class="err" id="err" role="alert"></div><div style="flex:1"></div><button class="b" id="save">حفظ الطالب</button></div>`,
   () => {
-    let type = s.pay_type || 'prepaid';
-    const paint = () => { $('tp').className = type === 'prepaid' ? 'b' : 's'; $('tq').className = type === 'postpaid' ? 'b' : 's'; ['tp', 'tq'].forEach(i => $(i).style.cssText = 'flex:1;min-height:44px'); };
-    paint(); $('tp').onclick = () => { type = 'prepaid'; paint(); }; $('tq').onclick = () => { type = 'postpaid'; paint(); };
+    let calc = s.calc || 'monthly', type = s.pay_type || 'prepaid', kind = s.anchor_kind || 'first_lesson';
+    const st = (id, on) => { $(id).className = on ? 'b' : 's'; $(id).style.cssText = 'flex:1;min-height:44px'; };
+    const paint = () => {
+      st('cm', calc === 'monthly'); st('cl', calc === 'lessons'); st('tp', type === 'prepaid'); st('tq', type === 'postpaid'); st('k2', kind === 'first_lesson'); st('k1', kind === 'last_payment');
+      $('mBox').style.display = calc === 'monthly' ? 'flex' : 'none'; $('lBox').style.display = calc === 'lessons' ? 'flex' : 'none';
+      $('mHint').textContent = kind === 'last_payment' ? 'الدفعة القادمة بعد شهر من تاريخ آخر دفعة، وتتكرر كل شهر.' : 'تبدأ دورة الدفع الأولى من تاريخ أول حصة، وتتكرر كل شهر.';
+    };
+    paint();
+    [['cm', () => calc = 'monthly'], ['cl', () => calc = 'lessons'], ['tp', () => type = 'prepaid'], ['tq', () => type = 'postpaid'], ['k2', () => kind = 'first_lesson'], ['k1', () => kind = 'last_payment']]
+      .forEach(([id, fn]) => $(id).onclick = () => { fn(); paint(); });
     $('save').onclick = async () => {
-      const body = { name: $('sn').value.trim(), age: $('sa').value ? +$('sa').value : null, pay_type: type, fee: +$('sf').value || 0, parent_name: $('sp').value.trim(), parent_phone: $('sph').value.trim(), start_date: $('ss').value, notes: $('sno').value.trim() };
+      const body = { name: $('sn').value.trim(), age: $('sa').value ? +$('sa').value : null, qualification: $('sq').value.trim(), address: $('sad').value.trim(), phone: $('sph').value.trim(),
+        fee: +$('sf').value || 0, calc, pay_type: type, notes: $('sno').value.trim() };
+      if (calc === 'monthly') { if (!$('sdt').value) return err('حدد تاريخ ' + (kind === 'last_payment' ? 'آخر دفعة' : 'أول حصة')); Object.assign(body, { anchor_kind: kind, anchor_date: $('sdt').value }); }
+      else Object.assign(body, { lessons_per: +$('slp').value || 8, lesson_count: +$('slc').value || 0 });
       try {
         await api(S.edit ? '/students/' + S.edit.id : '/students', S.edit ? 'PUT' : 'POST', body);
         toast('تم حفظ الطالب', 'ok'); S.edit ? go('sdet', { cur: S.edit.id }) : go('students');
@@ -403,10 +515,10 @@ SCREENS.notif = async () => {
   const permTxt = LN ? ({ granted: 'مفعّلة', denied: 'محظورة من إعدادات الجهاز', prompt: 'غير مفعّلة', 'prompt-with-rationale': 'غير مفعّلة' })[(await LN.checkPermissions().catch(() => ({}))).display] || 'غير مفعّلة'
     : 'Notification' in window ? ({ granted: 'مفعّلة', denied: 'محظورة من إعدادات المتصفح', default: 'غير مفعّلة' })[Notification.permission] : 'غير مدعومة';
   return [`${hdr('الإشعارات', { back: 'settings' })}<div class="sc">
-  <div class="c"><b>التذكير قبل المحاضرة</b><span class="t">التنبيه الافتراضي للمواعيد الجديدة</span>${remSelect('rem', S.settings.default_reminder)}</div>
+  <div class="c"><b>التذكير قبل الحصة</b><span class="t">التنبيه الافتراضي للمواعيد الجديدة</span>${remSelect('rem', S.settings.default_reminder)}</div>
   <div class="c"><b>${LN ? 'إشعارات الجهاز' : 'إشعارات المتصفح'}</b><span class="t" id="perm">${permTxt}</span>
     <button class="s" id="askPerm" style="margin-top:6px">تفعيل الإشعارات</button></div>
-  <div class="c t">يتم تنبيهك تلقائياً بالطلاب المتأخرين في الدفع وبالمحاضرة القادمة قبل موعدها.</div>
+  <div class="c t">يتم تنبيهك تلقائياً بالطلاب المتأخرين في الدفع وبالحصة القادمة قبل موعدها.</div>
   <div style="flex:1"></div><button class="b" id="save">حفظ</button></div>`,
   () => {
     $('askPerm').onclick = async () => { if (LN) { await LN.requestPermissions(); scheduleReminders(); render(); } else if ('Notification' in window) { await Notification.requestPermission(); render(); } };
@@ -415,16 +527,20 @@ SCREENS.notif = async () => {
 };
 SCREENS.link = async () => [`${hdr('روابط الاجتماعات', { back: 'settings' })}<div class="sc">
   ${fld('رابط الاجتماع الثابت', 'lk', { val: S.settings.permanent_link, dir: 1, ph: 'https://...' })}
-  <div class="c t">يمكنك استخدامه في أي محاضرة بزر «رابط محفوظ»، أو إنشاء رابط جديد لمحاضرة بعينها.</div>
+  <div class="c t">يمكنك استخدامه في أي حصة بزر «رابط محفوظ»، أو إنشاء رابط جديد لحصة بعينها.</div>
   <div style="flex:1"></div><button class="b" id="save">حفظ</button></div>`,
   () => $('save').onclick = async () => { S.settings.permanent_link = $('lk').value.trim(); await api('/settings', 'PUT', S.settings); toast('تم الحفظ', 'ok'); }];
 SCREENS.loc = async () => {
   await loadLocations();
   return [`${hdr('خيارات العنوان', { back: 'settings' })}<div class="sc">
-  <div class="wrap">${S.locations.map(l => `<span class="ch">${esc(l.name)} <button class="link" data-l="${l.id}" style="color:#991B1B;padding:0 4px" aria-label="حذف ${esc(l.name)}">✕</button></span>`).join('') || '<span class="t">لا توجد خيارات</span>'}</div>
+  <div class="wrap">${S.locations.map(l => `<span class="ch">${esc(l.name)} <button class="link" data-le="${l.id}" style="padding:0 4px" aria-label="تعديل ${esc(l.name)}">✎</button><button class="link" data-l="${l.id}" style="color:#991B1B;padding:0 4px" aria-label="حذف ${esc(l.name)}">✕</button></span>`).join('') || '<span class="t">لا توجد خيارات</span>'}</div>
   ${fld('إضافة خيار جديد', 'ln', { ph: 'مثال: اسم مدينة' })}<button class="b" id="add">إضافة</button></div>`,
   () => {
     $('add').onclick = async () => { const n = $('ln').value.trim(); if (!n) return; try { await api('/locations', 'POST', { name: n }); toast('تمت الإضافة', 'ok'); render(); } catch (x) { toast(x.message, 'warn'); } };
+    app.querySelectorAll('[data-le]').forEach(b => b.onclick = async () => {
+      const cur = S.locations.find(l => l.id === +b.dataset.le), n = (prompt('تعديل اسم العنوان', cur.name) || '').trim(); if (!n || n === cur.name) return;
+      try { await api('/locations/' + cur.id, 'PUT', { name: n }); toast('تم التعديل', 'ok'); render(); } catch (x) { toast(x.message, 'warn'); }
+    });
     app.querySelectorAll('[data-l]').forEach(b => b.onclick = async () => { if (await confirmDlg('حذف الخيار', 'المواعيد القديمة لن تتأثر.')) { await api('/locations/' + b.dataset.l, 'DELETE'); render(); } });
   }];
 };
@@ -447,24 +563,37 @@ SCREENS.backup = async () => {
   const st = await api('/backup/status');
   let remote; try { remote = await api('/backup/remote'); } catch (x) { remote = { exists: false, error: x.message }; }
   const fmt = iso => iso ? new Date(iso).toLocaleString(L, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+  const ready = st.can_backup && st.has_key;
   return [`${hdr('النسخ الاحتياطي', back)}<div class="sc">
   <div class="c"><span class="t">الحساب</span><b dir="ltr" style="text-align:right">${esc(S.me.email)}</b>
     <span class="t">آخر نسخة من هذا الجهاز: ${fmt(st.last_backup)}</span>
     <span class="t">النسخة على Google Drive: ${remote.exists ? fmt(remote.modified) : 'لا توجد'}</span></div>
-  ${!st.can_backup ? '<div class="c rd">لا يوجد تصريح دائم من Google. سجّل الخروج ثم ادخل بحساب Google مرة أخرى.</div>' : ''}
+  <div class="c"><b>كلمة سر النسخة الاحتياطية</b>
+    <span class="t">${st.has_key ? 'مفعّلة: تُشفَّر النسخة قبل رفعها إلى Google Drive، ولا يمكن فتحها أو استعادتها بدون كلمة السر.' : 'مطلوبة: تُشفَّر بها النسخة قبل رفعها إلى Google Drive.'}</span>
+    <span class="t" style="color:#991B1B">احتفظ بها في مكان آمن. إذا نسيتها لا يمكن استعادة النسخة.</span>
+    <button class="s" id="setkey" style="margin-top:6px">${st.has_key ? 'تغيير كلمة السر' : 'تعيين كلمة السر'}</button></div>
+  ${!st.can_backup ? '<div class="c rd">لا يوجد تصريح من Google. سجّل الخروج ثم ادخل بحساب Google مرة أخرى.</div>' : ''}
   ${st.error ? `<div class="c rd">آخر خطأ: ${esc(st.error)}</div>` : ''}
   ${remote.error && st.can_backup ? `<div class="c rd">${esc(remote.error)}</div>` : ''}
   <label class="c" style="flex-direction:row;align-items:center;justify-content:space-between;gap:12px"><span><b>نسخ احتياطي تلقائي يومياً</b><br><span class="t">يتم كل ليلة بعد الساعة ${st.hour}:00 ويحدّث نفس الملف</span></span>
-    <input type="checkbox" id="auto" ${st.auto_backup ? 'checked' : ''} ${st.can_backup ? '' : 'disabled'} style="width:24px;height:24px"></label>
+    <input type="checkbox" id="auto" ${st.auto_backup ? 'checked' : ''} ${ready ? '' : 'disabled'} style="width:24px;height:24px"></label>
   <div style="flex:1"></div>
-  <button class="b" id="now" ${st.can_backup ? '' : 'disabled'}>نسخ احتياطي الآن</button>
+  <button class="b" id="now" ${ready ? '' : 'disabled'}>نسخ احتياطي الآن</button>
   <button class="s" id="restore" ${remote.exists ? '' : 'disabled'}>استعادة من Google Drive</button></div>`,
   () => {
-    $('auto').onchange = async () => { try { await api('/backup/settings', 'PUT', { auto_backup: $('auto').checked }); toast($('auto').checked ? 'تم تفعيل النسخ التلقائي' : 'تم إيقاف النسخ التلقائي', 'ok'); } catch (x) { toast(x.message, 'warn'); } };
-    $('now').onclick = async () => { $('now').disabled = true; $('now').textContent = 'جارٍ الحفظ…'; try { await api('/backup/now', 'POST'); toast('تم حفظ النسخة على Google Drive', 'ok'); } catch (x) { toast(x.message, 'warn'); } render(); };
+    $('setkey').onclick = async () => {
+      const pw = await passwordDlg(st.has_key ? 'تغيير كلمة السر' : 'تعيين كلمة السر', st.has_key
+        ? 'النسخ القادمة تُشفَّر بالكلمة الجديدة. النسخة الحالية على Drive تبقى بكلمة السر القديمة حتى تُستبدل بنسخة جديدة.'
+        : 'ستُستخدم لتشفير النسخة قبل رفعها وتُطلب عند الاستعادة. 8 أحرف على الأقل.', { confirm: true });
+      if (pw === null) return;
+      try { await api('/backup/key', 'PUT', { password: pw }); toast('تم حفظ كلمة السر', 'ok'); render(); } catch (x) { toast(x.message, 'warn'); }
+    };
+    $('auto').onchange = async () => { try { await api('/backup/settings', 'PUT', { auto_backup: $('auto').checked }); toast($('auto').checked ? 'تم تفعيل النسخ التلقائي' : 'تم إيقاف النسخ التلقائي', 'ok'); } catch (x) { $('auto').checked = false; toast(x.message, 'warn'); } };
+    $('now').onclick = async () => { $('now').disabled = true; $('now').textContent = 'جارٍ الحفظ…'; try { await api('/backup/now', 'POST'); toast('تم حفظ النسخة المشفّرة على Google Drive', 'ok'); } catch (x) { toast(x.message, 'warn'); } render(); };
     $('restore').onclick = async () => {
       if (!await confirmDlg('استعادة النسخة', 'سيتم استبدال الطلاب والمواعيد والمدفوعات الحالية بما في النسخة. لا يمكن التراجع.')) return;
-      try { await api('/backup/restore', 'POST'); await loadMe(); S.settings = await api('/settings'); toast('تمت الاستعادة', 'ok'); go('home'); } catch (x) { toast(x.message, 'warn'); }
+      const pw = await restorePassword(); if (pw === null) return;
+      try { await api('/backup/restore', 'POST', { password: pw }); await loadMe(); S.settings = await api('/settings'); toast('تمت الاستعادة', 'ok'); go('home'); } catch (x) { toast(x.message, 'warn'); }
     };
   }];
 };
@@ -481,16 +610,18 @@ SCREENS.setup = async () => [`${hdr('إعداد الملف الشخصي')}<div c
   }];
 
 /* ---------- notifications (poll every 30s) ---------- */
-const shownEv = new Set(); let lastLate = -1;
+const shownEv = new Set(); let lastLate = -1, lastDue = -1;
 async function checkNotifs() {
   let n; try { n = await api('/notifications'); } catch { return; }
   S.late = n.late.length;
   const dot = $('payDot'); if (dot) dot.textContent = S.late || '';
   if (n.late.length > lastLate && n.late.length > 0) { const m = `لديك ${n.late.length} طالب متأخر في الدفع`; toast(m, 'warn'); browserNotify('تنبيه الدفع', m); }
   lastLate = n.late.length;
+  if (n.due.length > lastDue && lastDue >= 0) { const m = `لديك ${n.due.length} طالب مستحق للدفع`; toast(m, 'warn'); browserNotify('تنبيه الدفع', m); }
+  lastDue = n.due.length;
   n.upcoming.forEach(e => {
     const key = e.id + e.start; if (shownEv.has(key)) return; shownEv.add(key);
-    const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'محاضرة');
+    const who = e.kind === 'busy' ? (e.title || 'وقت مشغول') : (e.students.map(s => s.name).join('، ') || e.title || 'حصة');
     const m = `موعدك القادم بعد ${e.minutes} دقيقة: ${who}`; toast(m); if (!NATIVE.LocalNotifications) browserNotify('موعد قادم', m); // on Android the scheduled device notification already fires
   });
 }
@@ -516,7 +647,8 @@ async function loadMe() { S.me = await api('/me'); localStorage.setItem('name', 
   if (offer) { // new device / fresh install: a Drive backup exists
     localStorage.removeItem('restore_offer');
     if (await confirmDlg('نسخة احتياطية موجودة', `وجدنا نسخة على Google Drive بتاريخ ${new Date(offer).toLocaleString(L, { dateStyle: 'medium', timeStyle: 'short' })}. هل تريد استعادتها؟`)) {
-      try { await api('/backup/restore', 'POST'); localStorage.removeItem('setup'); S.screen = 'home'; await loadMe(); S.settings = await api('/settings'); toast('تمت استعادة النسخة', 'ok'); }
+      const pw = await restorePassword();
+      try { if (pw === null) throw new Error('تم إلغاء الاستعادة'); await api('/backup/restore', 'POST', { password: pw }); localStorage.removeItem('setup'); S.screen = 'home'; await loadMe(); S.settings = await api('/settings'); toast('تمت استعادة النسخة', 'ok'); }
       catch (x) { toast(x.message, 'warn'); }
     }
   }

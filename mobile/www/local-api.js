@@ -7,11 +7,14 @@
   'use strict';
   const KEY = 'muallimi_db_v1';
   const BACKUP_HOUR = 2;
-  const DEFAULT_LOCATIONS = ['اونلاين', 'بركة السبع', 'طنبشا'];
+  const DEFAULT_LOCATIONS = ['طنبشا', 'أونلاين', 'بركة السبع'];
+  const LOC_FIX = { 'اونلاين': 'أونلاين' };
+  const DB_VER = 2;
+  const PBKDF2_ITER = 310000;
   const native = () => (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MuallimiNative) || null;
 
-  class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-  const fail = (status, msg) => { throw new ApiError(status, msg); };
+  class ApiError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code || ''; } }
+  const fail = (status, msg, code) => { throw new ApiError(status, msg, code); };
 
   /* ---------- storage (replaces SQLite) ---------- */
   const TABLES = ['teachers', 'students', 'payments', 'events', 'event_students', 'event_exceptions', 'locations', 'settings'];
@@ -20,17 +23,61 @@
   try { DB = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { DB = fresh(); }
   TABLES.forEach(t => DB[t] = DB[t] || []); DB.seq = DB.seq || {}; DB.meta = DB.meta || {};
 
+  // defaults for the fields added in version 2 (existing values are never overwritten)
+  const normStudent = s => ({
+    qualification: '', address: '', phone: s.parent_phone || '', calc: 'monthly', anchor_kind: '', anchor_date: '',
+    cycle_ym: '', cycle_day: 0, lessons_per: 8, lesson_count: 0, lessons_paid: 0, counted_until: '', ...s });
+  // upgrades data saved by the previous app version without losing anything
+  function migrate() {
+    if (DB.meta.ver === DB_VER) return;
+    if (!DB.meta.ver && !TABLES.some(t => DB[t].length)) { DB.meta.ver = DB_VER; return; } // brand-new install
+    DB.students = DB.students.map(normStudent);
+    DB.events.forEach(e => {
+      if (e.location !== undefined) return;
+      if (e.kind === 'lecture') { e.location = LOC_FIX[e.title] || e.title || ''; e.title = ''; } // the old "العنوان" was the place
+      else e.location = '';
+    });
+    DB.locations.forEach(l => { if (LOC_FIX[l.name] && !DB.locations.some(x => x.teacher_id === l.teacher_id && x.name === LOC_FIX[l.name])) l.name = LOC_FIX[l.name]; });
+    DB.meta.ver = DB_VER;
+  }
+  migrate();
+
   let snapTimer = null;
   function save() {
     localStorage.setItem(KEY, JSON.stringify(DB));
     clearTimeout(snapTimer); snapTimer = setTimeout(pushSnapshot, 2000);
   }
   const nextId = t => (DB.seq[t] = (DB.seq[t] || 0) + 1);
-  // snapshot of the auto-backup teacher, so the background worker can upload without the app being open
-  function pushSnapshot() {
-    const n = native(), tid = DB.meta.auto_tid;
-    if (!n || !tid || !DB.teachers.find(t => t.id === tid && t.auto_backup)) return;
-    n.saveSnapshot({ json: JSON.stringify(exportData(tid)) }).catch(() => {});
+  const keyRec = tid => (DB.meta.keys || {})[tid] || null;
+  // encrypted snapshot of the auto-backup teacher, so the background worker can upload without the app being open.
+  // Without a backup password nothing is written (and any old snapshot is deleted): plain data is never uploaded.
+  async function pushSnapshot() {
+    const n = native(); if (!n) return;
+    const tid = DB.meta.auto_tid, rec = tid && keyRec(tid);
+    if (!tid || !rec || !DB.teachers.find(t => t.id === tid && t.auto_backup)) { n.saveSnapshot({ json: '' }).catch(() => {}); return; }
+    try { n.saveSnapshot({ json: await encryptWith(rec, JSON.stringify(exportData(tid))) }).catch(() => {}); } catch { /* ignore */ }
+  }
+
+  /* ---------- backup encryption (AES-256-GCM, key from password via PBKDF2-SHA256) ---------- */
+  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  async function deriveRaw(password, salt, iter) {
+    const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(password).normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, k, 256));
+  }
+  const aesKey = (raw, usage) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, [usage]);
+  async function encryptWith(rec, text) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(unb64(rec.key), 'encrypt'), new TextEncoder().encode(text)));
+    return JSON.stringify({ app: 'muallimi', v: 2, enc: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iter: rec.iter, salt: rec.salt, iv: b64(iv), data: b64(ct) });
+  }
+  async function decryptEnvelope(env, password) {
+    if (env.enc !== 'AES-256-GCM' || !env.salt || !env.iv || !env.data || !(env.iter >= 1000 && env.iter <= 2000000)) fail(400, 'ملف النسخة الاحتياطية غير صالح');
+    const raw = await deriveRaw(password, unb64(env.salt), env.iter);
+    let pt;
+    try { pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, await aesKey(raw, 'decrypt'), unb64(env.data)); }
+    catch { fail(400, 'كلمة السر غير صحيحة', 'BAD_PASSWORD'); }
+    return { text: new TextDecoder().decode(pt), rec: { salt: env.salt, iter: env.iter, key: b64(raw) } };
   }
 
   /* ---------- date helpers (local time, same as Python naive datetimes) ---------- */
@@ -167,6 +214,46 @@
     if (ym(start) === cur && start.getDate() > 5) return ['due', cur]; // joined mid-month
     return [today.getDate() <= 5 ? 'due' : 'late', cur];
   }
+  /* monthly, anchored on a date: cycle k starts at cycle_day of month (cycle_ym + k).
+     مقدم  : due during the first 5 days of the cycle, late afterwards.
+     مؤخر  : due from the 25th day of the cycle until it ends, late once the next cycle has started. */
+  const dim = (y, m0) => new Date(y, m0 + 1, 0).getDate();
+  function cycleStart(s, k) {
+    const [y, m] = s.cycle_ym.split('-').map(Number);
+    const d = new Date(y, m - 1 + k, 1);
+    d.setDate(Math.min(s.cycle_day, dim(d.getFullYear(), d.getMonth())));
+    return d;
+  }
+  const cycleKey = (s, k) => ym(cycleStart(s, k));
+  function monthlyStatus(s, paid, today) {
+    const [y, m] = s.cycle_ym.split('-').map(Number);
+    let c = (today.getFullYear() * 12 + today.getMonth()) - (y * 12 + m - 1);
+    while (cycleStart(s, c) > today) c--;
+    while (cycleStart(s, c + 1) <= today) c++;
+    const S = k => cycleStart(s, k);
+    const out = (status, k, due) => ({ status, pay_month: cycleKey(s, k), due_date: due ? isoDate(due) : '', cycle_start: isoDate(S(k)) });
+    if (s.pay_type === 'postpaid') {
+      if (c < 0) return out('not_due', 0, addDays(S(0), 24));
+      if (c >= 1 && !paid.has(cycleKey(s, c - 1))) return out('late', c - 1, null);
+      if (paid.has(cycleKey(s, c))) return out('paid', c, addDays(S(c + 1), 24));
+      const open = addDays(S(c), 24);
+      return today >= open ? out('due', c, addDays(S(c + 1), -1)) : out('not_due', c, open);
+    }
+    if (c < 0) return out('not_due', 0, S(0));
+    if (paid.has(cycleKey(s, c))) return out('paid', c, S(c + 1));
+    const deadline = addDays(S(c), 4);
+    return today <= deadline ? out('due', c, deadline) : out('late', c, null);
+  }
+  // by number of lessons: due when the counter reaches the agreed number, late when lessons continue beyond it
+  function lessonsStatus(s) {
+    const n = +s.lessons_per || 8, c = +s.lesson_count || 0;
+    return { status: c > n ? 'late' : c === n ? 'due' : (s.lessons_paid ? 'paid' : 'not_due'), pay_month: 'L', due_date: '', cycle_start: '' };
+  }
+  function statusFor(s, paid, today) {
+    if (s.calc === 'lessons') return lessonsStatus(s);
+    if (!s.anchor_kind) { const [status, pay_month] = paymentStatus(s, paid, today); return { status, pay_month, due_date: '', cycle_start: '' }; } // data from before v2
+    return monthlyStatus(s, paid, today);
+  }
   const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   function studentsWithStatus(tid, onlyId) {
     const rows = DB.students.filter(s => s.teacher_id === tid && (!onlyId || s.id === onlyId)).sort(byName);
@@ -174,16 +261,63 @@
     const pays = {};
     DB.payments.forEach(p => { if (mine.has(p.student_id)) (pays[p.student_id] = pays[p.student_id] || new Set()).add(p.month); });
     const today = day0(new Date());
-    return rows.map(r => { const [status, pay_month] = paymentStatus(r, pays[r.id] || new Set(), today); return { ...r, status, pay_month }; });
+    return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today) }));
+  }
+  // +1 to the counter of every "number of lessons" student for each lesson that has finished in the calendar
+  function processLessons(tid, now = new Date()) {
+    const nowS = isoMin(now); let changed = false;
+    for (const s of DB.students) {
+      if (s.teacher_id !== tid || s.calc !== 'lessons') continue;
+      if (!s.counted_until) { s.counted_until = nowS; changed = true; continue; }
+      if (s.counted_until >= nowS) continue;
+      const evs = eventsBetween(tid, addDays(parseDT(s.counted_until), -1), now);
+      let n = 0;
+      for (const e of evs) {
+        if (e.kind !== 'lecture' || !DB.event_students.some(x => x.event_id === e.id && x.student_id === s.id)) continue;
+        const end = isoMin(new Date(parseDT(e.start).getTime() + e.duration * 60000));
+        if (end > s.counted_until && end <= nowS) n++;
+      }
+      s.lesson_count = (+s.lesson_count || 0) + n; s.counted_until = nowS; changed = true;
+      if (s.lesson_count >= s.lessons_per) s.lessons_paid = 0;
+    }
+    if (changed) save();
   }
   function ownStudent(sid, tid) { if (!DB.students.some(s => s.id === sid && s.teacher_id === tid)) fail(404, 'الطالب غير موجود'); }
   function checkStudent(d) {
     if (!(d.name || '').trim()) fail(400, 'اسم الطالب مطلوب');
     if (!['prepaid', 'postpaid'].includes(d.pay_type || 'prepaid')) fail(400, 'نوع الدفع غير صحيح');
-    if (d.start_date) { try { parseDate(d.start_date); } catch { fail(400, 'تاريخ البدء غير صحيح'); } }
+    if (!['monthly', 'lessons'].includes(d.calc || 'monthly')) fail(400, 'طريقة الحساب غير صحيحة');
+    if ((d.calc || 'monthly') === 'monthly') {
+      if (!['first_lesson', 'last_payment'].includes(d.anchor_kind) || !d.anchor_date) fail(400, 'حدد تاريخ آخر دفعة أو تاريخ أول حصة');
+      try { parseDate(d.anchor_date); } catch { fail(400, 'التاريخ غير صحيح'); }
+    } else {
+      if (!(+d.lessons_per >= 1)) fail(400, 'عدد الحصص في الدورة غير صحيح');
+      if (d.lesson_count !== '' && d.lesson_count != null && !(+d.lesson_count >= 0)) fail(400, 'رقم الحصة الحالية غير صحيح');
+    }
   }
-  const studentFields = d => ({ name: d.name.trim(), age: d.age ?? null, pay_type: d.pay_type || 'prepaid', fee: +d.fee || 0,
-    parent_name: d.parent_name || '', parent_phone: d.parent_phone || '', start_date: d.start_date || '', notes: d.notes || '' });
+  const studentFields = d => {
+    const calc = d.calc === 'lessons' ? 'lessons' : 'monthly';
+    return { name: d.name.trim(), age: d.age ?? null, qualification: d.qualification || '', address: d.address || '', phone: d.phone || '',
+      pay_type: d.pay_type || 'prepaid', fee: +d.fee || 0, notes: d.notes || '', calc,
+      anchor_kind: calc === 'monthly' ? d.anchor_kind : '', anchor_date: calc === 'monthly' ? d.anchor_date : '',
+      lessons_per: calc === 'lessons' ? Math.floor(+d.lessons_per) : (+d.lessons_per >= 1 ? Math.floor(+d.lessons_per) : 8),
+      lesson_count: calc === 'lessons' ? Math.floor(+d.lesson_count || 0) : 0 };
+  };
+  // derives the payment cycles from the date the teacher entered; "last payment" is stored as a real (initial) payment
+  function setupStudent(s) {
+    DB.payments = DB.payments.filter(p => !(p.student_id === s.id && p.source === 'initial'));
+    if (s.calc === 'lessons') {
+      if (!s.counted_until) s.counted_until = isoMin(new Date());
+      s.lessons_paid = s.lesson_count >= s.lessons_per ? 0 : (s.lessons_paid || 0);
+      return;
+    }
+    const A = parseDate(s.anchor_date); let initial = null;
+    if (s.anchor_kind === 'first_lesson') { s.cycle_ym = ym(A); s.cycle_day = A.getDate(); s.start_date = s.anchor_date; }
+    else if (s.pay_type === 'prepaid') { s.cycle_ym = ym(A); s.cycle_day = A.getDate(); initial = ym(A); }
+    else { const pm = new Date(A.getFullYear(), A.getMonth() - 1, 1); s.cycle_ym = ym(pm); s.cycle_day = A.getDate(); initial = ym(pm); }
+    if (initial && !DB.payments.some(p => p.student_id === s.id && p.month === initial))
+      DB.payments.push({ id: nextId('payments'), student_id: s.id, month: initial, amount: s.fee, paid_date: s.anchor_date, source: 'initial' });
+  }
   function delStudent(sid) {
     DB.payments = DB.payments.filter(p => p.student_id !== sid);
     DB.event_students = DB.event_students.filter(x => x.student_id !== sid);
@@ -224,14 +358,14 @@
     }));
   }
   function saveEvent(eid, d, tid) {
-    d = { kind: 'lecture', title: '', duration: 60, link: '', reminder: 15, student_ids: [], repeat: 'none', repeat_until: '', ...d };
+    d = { kind: 'lecture', title: '', location: '', duration: 30, link: '', reminder: 15, student_ids: [], repeat: 'none', repeat_until: '', ...d };
     if (!['lecture', 'busy'].includes(d.kind) || !['none', 'weekly'].includes(d.repeat)) fail(400, 'بيانات الموعد غير صحيحة');
     try { parseDT(d.start); if (d.repeat_until) parseDate(d.repeat_until); } catch { fail(400, 'الموعد غير صحيح'); }
     if (!(d.duration >= 5)) fail(400, 'المدة غير صحيحة');
     if (d.repeat === 'none') d.repeat_until = '';
     let ids = DB.students.filter(s => s.teacher_id === tid && d.student_ids.includes(s.id)).map(s => s.id);
     if (d.kind === 'busy') { ids = []; d.link = ''; }
-    const vals = { kind: d.kind, title: d.title, start: d.start, duration: +d.duration, link: d.link, reminder: +d.reminder, repeat: d.repeat, repeat_until: d.repeat_until };
+    const vals = { kind: d.kind, title: d.title || '', location: d.kind === 'busy' ? '' : (d.location || ''), start: d.start, duration: +d.duration, link: d.link, reminder: +d.reminder, repeat: d.repeat, repeat_until: d.repeat_until };
     if (eid == null) {
       eid = nextId('events'); DB.events.push({ id: eid, teacher_id: tid, ...vals });
     } else {
@@ -289,12 +423,12 @@
     }));
     const mine = DB.students.filter(s => s.teacher_id === tid);
     return {
-      version: 1, exported_at: isoMin(new Date()).replace(/T(\d\d:\d\d)$/, 'T$1:00'),
+      version: 2, exported_at: isoMin(new Date()).replace(/T(\d\d:\d\d)$/, 'T$1:00'),
       profile: { name: t.name, subject: t.subject, phone: t.phone },
       settings: DB.settings.filter(s => s.teacher_id === tid).map(s => ({ default_reminder: s.default_reminder, permanent_link: s.permanent_link })),
       locations: DB.locations.filter(l => l.teacher_id === tid).sort((a, b) => a.id - b.id).map(l => l.name),
       students: mine.map(s => ({ ...s })),
-      payments: DB.payments.filter(p => mine.some(s => s.id === p.student_id)).map(p => ({ student_id: p.student_id, month: p.month, amount: p.amount, paid_date: p.paid_date })),
+      payments: DB.payments.filter(p => mine.some(s => s.id === p.student_id)).map(p => ({ student_id: p.student_id, month: p.month, amount: p.amount, paid_date: p.paid_date, lessons: p.lessons || 0, source: p.source || '' })),
       events
     };
   }
@@ -309,20 +443,22 @@
       for (const s of d.students) {
         const id = nextId('students');
         smap[s.id] = id;
-        DB.students.push({ id, teacher_id: tid, name: s.name, age: s.age ?? null, pay_type: s.pay_type || 'prepaid', fee: s.fee ?? 0,
+        DB.students.push(normStudent({ ...s, id, teacher_id: tid, age: s.age ?? null, pay_type: s.pay_type || 'prepaid', fee: s.fee ?? 0,
           parent_name: s.parent_name || '', parent_phone: s.parent_phone || '', start_date: s.start_date || '', notes: s.notes || '',
-          created_at: s.created_at || isoDate(new Date()) });
+          created_at: s.created_at || isoDate(new Date()) }));
         if (!s.name) throw new Error('bad');
       }
       for (const p of d.payments) {
         const sid = smap[p.student_id];
         if (sid && !DB.payments.some(x => x.student_id === sid && x.month === p.month))
-          DB.payments.push({ id: nextId('payments'), student_id: sid, month: p.month, amount: p.amount, paid_date: p.paid_date });
+          DB.payments.push({ id: nextId('payments'), student_id: sid, month: p.month, amount: p.amount, paid_date: p.paid_date, lessons: p.lessons || 0, source: p.source || '' });
       }
       for (const e of d.events) {
         if (!e.kind || !e.start) throw new Error('bad');
         const id = nextId('events');
-        DB.events.push({ id, teacher_id: tid, kind: e.kind, title: e.title || '', start: e.start, duration: e.duration ?? 60, link: e.link || '',
+        const old = e.location === undefined; // backup made before v2: the title held the place
+        DB.events.push({ id, teacher_id: tid, kind: e.kind, title: old && e.kind === 'lecture' ? '' : (e.title || ''),
+          location: old ? (e.kind === 'lecture' ? (LOC_FIX[e.title] || e.title || '') : '') : e.location, start: e.start, duration: e.duration ?? 60, link: e.link || '',
           reminder: e.reminder ?? 15, repeat: e.repeat || 'none', repeat_until: e.repeat_until || '' });
         (e.student_ids || []).forEach(sid => { if (smap[sid] && !DB.event_students.some(x => x.event_id === id && x.student_id === smap[sid])) DB.event_students.push({ event_id: id, student_id: smap[sid] }); });
         (e.exceptions || []).forEach(day => { if (!DB.event_exceptions.some(x => x.event_id === id && x.day === day)) DB.event_exceptions.push({ event_id: id, day }); });
@@ -337,7 +473,10 @@
   const nowMin = () => isoMin(new Date());
   async function runBackup(t) {
     if (!t.google_sub || !t.drive_ok) fail(400, 'لا يوجد تصريح Google. سجّل الخروج ثم ادخل بحساب Google مرة أخرى.');
-    await withDrive(t, (n, o) => n.driveUpload({ ...o, json: JSON.stringify(exportData(t.id)) }));
+    const rec = keyRec(t.id);
+    if (!rec) fail(400, 'عيّن كلمة سر للنسخة الاحتياطية أولاً (تُستخدم لتشفير الملف قبل رفعه)', 'NO_KEY');
+    const payload = await encryptWith(rec, JSON.stringify(exportData(t.id)));
+    await withDrive(t, (n, o) => n.driveUpload({ ...o, json: payload }));
     t.last_backup = nowMin(); t.backup_error = ''; save();
     return t.last_backup;
   }
@@ -354,6 +493,7 @@
   }
   async function setAuto(t, on) {
     t.auto_backup = on ? 1 : 0;
+    if (on && !keyRec(t.id)) { t.auto_backup = 0; fail(400, 'عيّن كلمة سر للنسخة الاحتياطية أولاً', 'NO_KEY'); }
     if (on) DB.meta.auto_tid = t.id; else if (DB.meta.auto_tid === t.id) delete DB.meta.auto_tid;
     save();
     const n = native();
@@ -362,7 +502,7 @@
   // in-app catch-up: nightly job may not have run yet (phone off, battery saver...)
   async function autoBackupIfDue() {
     const tid = DB.meta.auto_tid, t = tid && DB.teachers.find(x => x.id === tid);
-    if (!t || !t.auto_backup || !t.drive_ok) return;
+    if (!t || !t.auto_backup || !t.drive_ok || !keyRec(t.id)) return;
     await syncWorkerStatus();
     const now = new Date();
     if (now.getHours() < BACKUP_HOUR || (t.last_backup || '').slice(0, 10) === isoDate(now) || DB.meta.tried === isoDate(now)) return;
@@ -386,24 +526,33 @@
   route('GET', '/students', c => studentsWithStatus(current(c).id));
   route('POST', '/students', c => {
     const t = current(c); checkStudent(c.body);
-    DB.students.push({ id: nextId('students'), teacher_id: t.id, ...studentFields(c.body), created_at: isoDate(new Date()) }); save(); return { ok: true };
+    const st = normStudent({ id: nextId('students'), teacher_id: t.id, parent_name: '', parent_phone: '', start_date: '', ...studentFields(c.body), created_at: isoDate(new Date()) });
+    DB.students.push(st); setupStudent(st); save(); return { ok: true };
   });
   route('PUT', '/students/(?<id>\\d+)', c => {
     const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); checkStudent(c.body);
-    Object.assign(DB.students.find(s => s.id === sid), studentFields(c.body)); save(); return { ok: true };
+    const st = DB.students.find(s => s.id === sid), wasLessons = st.calc === 'lessons';
+    Object.assign(st, studentFields(c.body));
+    if (st.calc === 'lessons' && !wasLessons) st.counted_until = isoMin(new Date());
+    setupStudent(st); save(); return { ok: true };
   });
   route('DELETE', '/students/(?<id>\\d+)', c => { const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); delStudent(sid); save(); return { ok: true }; });
   route('POST', '/students/(?<id>\\d+)/pay', c => {
     const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id);
     const s = studentsWithStatus(t.id, sid)[0];
     if (s.status === 'paid') fail(400, 'تم الدفع بالفعل');
-    if (!DB.payments.some(p => p.student_id === sid && p.month === s.pay_month))
-      DB.payments.push({ id: nextId('payments'), student_id: sid, month: s.pay_month, amount: c.body && c.body.amount != null ? +c.body.amount : s.fee, paid_date: isoDate(new Date()) });
+    const amount = c.body && c.body.amount != null ? +c.body.amount : s.fee;
+    if (s.calc === 'lessons') { // the payment covers one cycle: take it off the counter, keep the remainder for the next cycle
+      const st = DB.students.find(x => x.id === sid), id = nextId('payments');
+      DB.payments.push({ id, student_id: sid, month: 'L' + id, amount, paid_date: isoDate(new Date()), lessons: st.lessons_per, source: '' });
+      st.lesson_count = Math.max(0, (+st.lesson_count || 0) - st.lessons_per); st.lessons_paid = 1;
+    } else if (!DB.payments.some(p => p.student_id === sid && p.month === s.pay_month))
+      DB.payments.push({ id: nextId('payments'), student_id: sid, month: s.pay_month, amount, paid_date: isoDate(new Date()), source: '' });
     save(); return { ok: true, month: s.pay_month };
   });
   route('GET', '/students/(?<id>\\d+)/payments', c => {
     const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id);
-    return DB.payments.filter(p => p.student_id === sid).sort((a, b) => (a.month < b.month ? 1 : -1)).map(p => ({ month: p.month, amount: p.amount, paid_date: p.paid_date }));
+    return DB.payments.filter(p => p.student_id === sid).sort((a, b) => (a.paid_date < b.paid_date ? 1 : a.paid_date > b.paid_date ? -1 : b.id - a.id)).map(p => ({ month: p.month, amount: p.amount, paid_date: p.paid_date, lessons: p.lessons || 0 }));
   });
   // events
   route('GET', '/events', c => {
@@ -425,11 +574,19 @@
     if (DB.locations.some(l => l.teacher_id === t.id && l.name === n)) fail(400, 'الخيار موجود بالفعل');
     DB.locations.push({ id: nextId('locations'), teacher_id: t.id, name: n }); save(); return { ok: true };
   });
+  route('PUT', '/locations/(?<id>\\d+)', c => {
+    const t = current(c), l = DB.locations.find(x => x.id === J(c, 'id') && x.teacher_id === t.id), n = ((c.body && c.body.name) || '').trim();
+    if (!l) fail(404, 'الخيار غير موجود');
+    if (!n) fail(400, 'الاسم مطلوب');
+    if (DB.locations.some(x => x.teacher_id === t.id && x.name === n && x.id !== l.id)) fail(400, 'الخيار موجود بالفعل');
+    DB.events.forEach(e => { if (e.teacher_id === t.id && e.location === l.name) e.location = n; });
+    l.name = n; save(); return { ok: true };
+  });
   route('DELETE', '/locations/(?<id>\\d+)', c => { const t = current(c); DB.locations = DB.locations.filter(l => !(l.id === J(c, 'id') && l.teacher_id === t.id)); save(); return { ok: true }; });
   // backup
   route('GET', '/backup/status', async c => {
     const t = current(c); await syncWorkerStatus();
-    return { can_backup: !!(t.google_sub && t.drive_ok && native()), auto_backup: !!t.auto_backup, last_backup: t.last_backup || '', error: t.backup_error || '', hour: BACKUP_HOUR };
+    return { can_backup: !!(t.google_sub && t.drive_ok && native()), has_key: !!keyRec(t.id), auto_backup: !!t.auto_backup, last_backup: t.last_backup || '', error: t.backup_error || '', hour: BACKUP_HOUR };
   });
   route('GET', '/backup/remote', async c => {
     const t = current(c);
@@ -443,17 +600,42 @@
     if (!t.google_sub || !t.drive_ok) fail(400, 'لا يوجد تصريح Google. سجّل الخروج ثم ادخل بحساب Google مرة أخرى.');
     const r = await withDrive(t, (n, o) => n.driveDownload(o));
     if (!r.text) fail(404, 'لا توجد نسخة احتياطية على Google Drive');
+    let env; try { env = JSON.parse(r.text); } catch { fail(400, 'ملف النسخة الاحتياطية غير صالح'); }
+    let data = env, rec = null;
+    if (env && env.enc) { // encrypted backup: the correct password is required
+      if (!c.body.password) fail(400, 'أدخل كلمة سر النسخة الاحتياطية', 'NEED_PASSWORD');
+      const d = await decryptEnvelope(env, c.body.password);
+      rec = d.rec;
+      try { data = JSON.parse(d.text); } catch { fail(400, 'ملف النسخة الاحتياطية غير صالح'); }
+    }
     try {
-      const data = JSON.parse(r.text);
-      if (data.version !== 1) throw new Error('v');
-      importData(t.id, data); save();
+      if (![1, 2].includes(data.version)) throw new Error('v');
+      importData(t.id, data);
     } catch (e) { if (e instanceof ApiError) throw e; fail(400, 'ملف النسخة الاحتياطية غير صالح'); }
+    if (rec) (DB.meta.keys = DB.meta.keys || {})[t.id] = rec; // keep encrypting future backups with the same password
+    save();
     return { ok: true };
+  });
+  route('PUT', '/backup/key', async c => {
+    const t = current(c), pw = (c.body && c.body.password) || '';
+    if (pw.length < 8) fail(400, 'كلمة السر 8 أحرف على الأقل');
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    (DB.meta.keys = DB.meta.keys || {})[t.id] = { salt: b64(salt), iter: PBKDF2_ITER, key: b64(await deriveRaw(pw, salt, PBKDF2_ITER)) };
+    save(); return { ok: true };
+  });
+  // Google Meet: creates a new meeting space (Meet REST API) and returns its link
+  route('POST', '/meet/new', async c => {
+    const t = current(c);
+    if (!t.google_sub) fail(400, 'إنشاء رابط Google Meet يتطلب تسجيل الدخول بحساب Google');
+    const r = await withDrive(t, (n, o) => n.meetCreate(o));
+    return { url: r.url };
   });
   route('PUT', '/backup/settings', async c => { await setAuto(current(c), !!c.body.auto_backup); return { ok: true }; });
 
   async function call(path, method = 'GET', body) {
     await ready;
+    const tk = localStorage.getItem('token');
+    if (tk && DB.teachers.some(x => String(x.id) === tk)) processLessons(+tk);
     const [p, qs] = path.split('?');
     for (const [m, re, fn] of R) {
       if (m !== method) continue;
@@ -470,5 +652,5 @@
     save();
   })();
 
-  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, eventsBetween, expand } };
+  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, statusFor, monthlyStatus, processLessons, eventsBetween, expand, encryptWith, decryptEnvelope, deriveRaw, b64 } };
 })();

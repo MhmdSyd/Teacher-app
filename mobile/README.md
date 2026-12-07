@@ -21,9 +21,9 @@ The run summary prints the **SHA-1** you need in step 2. Pushing a tag such as `
 Google needs to know your app's package name and signing certificate. No client ID/secret is put in the code.
 
 1. <https://console.cloud.google.com> → create a project.
-2. **APIs & Services → Library** → enable **Google Drive API**.
+2. **APIs & Services → Library** → enable **Google Drive API** and **Google Meet REST API** (the second one creates the Meet links).
 3. **OAuth consent screen / Google Auth Platform** → *External*, app name + your email. Under *Data access / Scopes* add
-   `openid`, `email`, `profile`, `https://www.googleapis.com/auth/drive.file`.
+   `openid`, `email`, `profile`, `https://www.googleapis.com/auth/drive.file` and `https://www.googleapis.com/auth/meetings.space.created`.
    Then **Publish app (In production)** — in *Testing* mode Google expires the permission after 7 days and automatic backup would stop. These scopes are non-sensitive; no Google review is needed.
 4. **Credentials → Create credentials → OAuth client ID → Android**
    - Package name: `com.teacherapp.muallimi`
@@ -31,12 +31,26 @@ Google needs to know your app's package name and signing certificate. No client 
 
 That's all. Open the app → **المتابعة بحساب Google**.
 
+## Google Meet links
+In the حصة form, **إنشاء رابط Google Meet** creates a new, unique Meet meeting (Meet REST API, anyone with the link can join) and saves the link with the حصة. The first time, Google asks the teacher to allow Meet access; **رابط محفوظ** or pasting a link still works for existing links. Works for accounts signed in with Google.
+If Google marks the Meet scope as sensitive for your project, the consent screen shows an "unverified app" warning; add the teacher's Google account under *Test users* (or submit for verification).
+
 ## How backup works
+* **Encrypted**: before upload the data is encrypted with AES-256-GCM using a key derived (PBKDF2-SHA256, 310,000 rounds) from a **backup password** the teacher sets in Settings → النسخ الاحتياطي. Anyone who downloads the file from Drive sees only ciphertext. The password is asked for on every restore (and is **not recoverable** — if it is lost the backup cannot be opened). Backups made by older versions (plain JSON) can still be restored once, and are replaced by an encrypted one at the next backup.
 * File: `muallimi-backup.json` in the teacher's **own Google Drive** (visible in My Drive; the app only sees files it created — `drive.file` scope).
 * **Manual**: Settings → النسخ الاحتياطي → *نسخ احتياطي الآن* / *استعادة من Google Drive*.
 * **Automatic**: switch on *نسخ احتياطي تلقائي يومياً*. A background job uploads once a night (after 02:10, when the phone has internet), and the app also catches up the first time it is opened after 02:00 if the night job did not run.
 * **New phone / reinstall**: sign in with the same Google account → the app offers to restore the Drive backup automatically.
-* The backup format is the same JSON as the web app (`version: 1`).
+* Inside the encryption the data is the same JSON as the web app, plus the new fields (`version: 2`; `version: 1` files are accepted).
+
+## Payments (how statuses are calculated)
+* **شهري** — the teacher enters the *last payment date* or the *first lesson date*; cycles repeat monthly from that date.
+  **مقدم**: مستحق الدفع during the first 5 days of each cycle, متأخر after that. **مؤخر**: مستحق الدفع from day 25 of the cycle until it ends, متأخر once the next cycle starts unpaid. Otherwise غير مستحق الدفع / تم الدفع.
+* **عدد حصص** — the counter goes +1 for every حصة (with the student) that has finished in the calendar. Counter = agreed number → مستحق الدفع; above it → متأخر. Confirming a payment subtracts the agreed number from the counter (e.g. 10 of 8 → 2 carried to the next cycle).
+* Students saved by the previous version keep the old calendar-month rules until their form is opened and saved once (the form pre-fills the date).
+
+## Tests
+`npm test` runs the unit tests (payment cycles, lesson counter, encryption, migration of old data) with plain Node, no install needed.
 
 ## Local development
 ```bash

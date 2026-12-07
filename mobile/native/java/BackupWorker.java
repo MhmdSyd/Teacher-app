@@ -56,6 +56,8 @@ public class BackupWorker extends Worker {
         if (!f.exists()) return Result.success();
         try {
             String json = readFile(f);
+            // safety net: only encrypted snapshots may ever leave the phone
+            if (!json.contains("\"enc\":\"AES-256-GCM\"")) return Result.success();
             String token = DriveClient.silentToken(ctx, p.getString("email", ""));
             DriveClient.upload(token, json);
             p.edit().putString("last", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).format(new Date())).remove("error").apply();

@@ -46,3 +46,16 @@ textarea.i{padding:8px 12px;min-height:70px}
 .toast{background:var(--ink);color:#fff;padding:10px 16px;border-radius:12px;max-width:min(440px,92vw);border-right:5px solid var(--pri);font-weight:600;font-size:14px}
 .toast.warn{border-right-color:#DC2626}.toast.ok{border-right-color:#22C55E}
 :focus-visible{outline:3px solid #7CC4BC;outline-offset:2px}
+/* daily calendar */
+.cal{flex:1 1 0;min-height:0;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:14px}
+.cal-in{position:relative}
+.hr{position:absolute;left:0;right:0;border-top:1px solid var(--line);height:0}
+.hr span{position:absolute;right:6px;top:-9px;background:#fff;padding:0 2px;font-size:11px;color:var(--mut)}
+.cal-ev{position:absolute;left:6px;right:58px;top:0;bottom:0}
+.ce{position:absolute;box-sizing:border-box;background:#D3EDE9;border-right:4px solid var(--pri);border-radius:8px;padding:1px 8px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;font-size:12px;color:var(--ink);line-height:1.35}
+.ce b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ce span{color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px}
+.ce.busy{background:#E3ECEA;border-right-color:#8AA09D}
+.ce .cl{color:var(--pri);font-weight:700;font-size:12px;text-decoration:none}
+.now{position:absolute;left:0;right:50px;height:2px;background:#DC2626;z-index:2;pointer-events:none}
+.now::before{content:"";position:absolute;right:-5px;top:-4px;width:10px;height:10px;border-radius:50%;background:#DC2626}
