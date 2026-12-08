@@ -421,6 +421,16 @@
       if (r.repeat !== 'weekly') { if (frm <= s && s < to) out.push({ ...r, cancelled: cx.has(occKey(r.id, r.start.slice(0, 10))) }); continue; }
       const skip = new Set(DB.event_exceptions.filter(x => x.event_id === r.id).map(x => x.day));
       const until = r.repeat_until ? parseDate(r.repeat_until) : null;
+      if (r.repeat_days && r.repeat_days.length) { // weekly on chosen weekdays (e.g. Sat + Mon + Wed), same time
+        const days = new Set(r.repeat_days);
+        for (let dd = day0(frm) > day0(s) ? day0(frm) : day0(s); ; dd = addDays(dd, 1)) {
+          if (until && dd > until) break;
+          const occ = new Date(dd.getFullYear(), dd.getMonth(), dd.getDate(), s.getHours(), s.getMinutes());
+          if (occ >= to) break;
+          if (days.has(dd.getDay()) && occ >= frm && !skip.has(isoDate(dd))) out.push({ ...r, start: isoMin(occ), cancelled: cx.has(occKey(r.id, isoDate(dd))) });
+        }
+        continue;
+      }
       let k = day0(frm) <= day0(s) ? 0 : Math.ceil(dayDiff(day0(frm), day0(s)) / 7);
       for (;;) {
         const occ = addDays(s, 7 * k);
@@ -452,15 +462,25 @@
     try { parseDT(d.start); if (d.repeat_until) parseDate(d.repeat_until); } catch { fail(400, 'الموعد غير صحيح'); }
     if (!(d.duration >= 5)) fail(400, 'المدة غير صحيحة');
     if (d.repeat === 'none') d.repeat_until = '';
+    // weekly on chosen weekdays: 0 = Sunday .. 6 = Saturday. No days (old series / empty list) = every 7 days from the start date.
+    let days = [];
+    if (d.repeat_days != null && !Array.isArray(d.repeat_days)) fail(400, 'بيانات الموعد غير صحيحة');
+    if (d.repeat === 'weekly' && d.repeat_days && d.repeat_days.length) {
+      if (!d.repeat_days.every(n => Number.isInteger(n) && n >= 0 && n <= 6)) fail(400, 'بيانات الموعد غير صحيحة');
+      days = [...new Set(d.repeat_days)].sort((a, b) => a - b);
+      const s0 = parseDT(d.start); let k = 0;
+      while (!days.includes(addDays(s0, k).getDay())) k++;
+      if (k) d.start = isoMin(addDays(s0, k));   // the first lecture must be a real occurrence: first chosen weekday on/after the date
+    }
     let ids = DB.students.filter(s => s.teacher_id === tid && d.student_ids.includes(s.id)).map(s => s.id);
     if (d.kind === 'busy') { ids = []; d.link = ''; }
-    const vals = { kind: d.kind, title: d.title || '', location: d.kind === 'busy' ? '' : (d.location || ''), start: d.start, duration: +d.duration, link: d.link, reminder: +d.reminder, repeat: d.repeat, repeat_until: d.repeat_until };
+    const vals = { kind: d.kind, title: d.title || '', location: d.kind === 'busy' ? '' : (d.location || ''), start: d.start, duration: +d.duration, link: d.link, reminder: +d.reminder, repeat: d.repeat, repeat_until: d.repeat_until, repeat_days: days };
     if (eid == null) {
       eid = nextId('events'); DB.events.push({ id: eid, teacher_id: tid, ...vals });
     } else {
-      const row = DB.events.find(e => e.id === eid), oldDay = row.start.slice(0, 10), oldRep = row.repeat;
+      const row = DB.events.find(e => e.id === eid), oldDay = row.start.slice(0, 10), oldRep = row.repeat, oldDays = JSON.stringify(row.repeat_days || []);
       Object.assign(row, vals);
-      if (row.start.slice(0, 10) !== oldDay || row.repeat !== oldRep) DB.event_cancels = DB.event_cancels.filter(x => x.event_id !== eid);
+      if (row.start.slice(0, 10) !== oldDay || row.repeat !== oldRep || JSON.stringify(row.repeat_days || []) !== oldDays) DB.event_cancels = DB.event_cancels.filter(x => x.event_id !== eid);
       DB.event_students = DB.event_students.filter(x => x.event_id !== eid);
       DB.event_exceptions = DB.event_exceptions.filter(x => x.event_id !== eid);
     }
@@ -472,7 +492,7 @@
     const row = ownEvent(eid, tid);
     if (occ && row.repeat === 'weekly' && occ > row.start.slice(0, 10)) {
       // edit "this and following": close the old series the week before, start a new one
-      row.repeat_until = isoDate(addDays(parseDate(occ), -7));
+      row.repeat_until = isoDate(addDays(parseDate(occ), row.repeat_days && row.repeat_days.length ? -1 : -7));
       const nid = saveEvent(null, d, tid);
       const moved = DB.event_cancels.filter(x => x.event_id === eid && x.day >= occ);
       DB.event_cancels = DB.event_cancels.filter(x => !moved.includes(x));
@@ -513,7 +533,7 @@
     const first = e.start.slice(0, 10); day = day || first;
     let k; try { k = dayDiff(parseDate(day), parseDT(e.start)); } catch { fail(400, 'التاريخ غير صحيح'); }
     const valid = e.repeat === 'weekly'
-      ? k >= 0 && k % 7 === 0 && (!e.repeat_until || day <= e.repeat_until) && !DB.event_exceptions.some(x => x.event_id === eid && x.day === day)
+      ? k >= 0 && (e.repeat_days && e.repeat_days.length ? e.repeat_days.includes(parseDate(day).getDay()) : k % 7 === 0) && (!e.repeat_until || day <= e.repeat_until) && !DB.event_exceptions.some(x => x.event_id === eid && x.day === day)
       : day === first;
     if (!valid) fail(404, 'الموعد غير موجود');
     const has = DB.event_cancels.some(x => x.event_id === eid && x.day === day);
@@ -612,7 +632,8 @@
         const old = e.location === undefined; // backup made before v2: the title held the place
         DB.events.push({ id, teacher_id: tid, kind: e.kind, title: old && e.kind === 'lecture' ? '' : (e.title || ''),
           location: old ? (e.kind === 'lecture' ? (LOC_FIX[e.title] || e.title || '') : '') : e.location, start: e.start, duration: e.duration ?? 60, link: e.link || '',
-          reminder: e.reminder ?? 15, repeat: e.repeat || 'none', repeat_until: e.repeat_until || '' });
+          reminder: e.reminder ?? 15, repeat: e.repeat || 'none', repeat_until: e.repeat_until || '',
+          repeat_days: Array.isArray(e.repeat_days) ? e.repeat_days.filter(n => Number.isInteger(n) && n >= 0 && n <= 6) : [] });
         (e.student_ids || []).forEach(sid => { if (smap[sid] && !DB.event_students.some(x => x.event_id === id && x.student_id === smap[sid])) DB.event_students.push({ event_id: id, student_id: smap[sid] }); });
         (e.exceptions || []).forEach(day => { if (!DB.event_exceptions.some(x => x.event_id === id && x.day === day)) DB.event_exceptions.push({ event_id: id, day }); });
         (e.cancelled_days || []).forEach(day => { if (!DB.event_cancels.some(x => x.event_id === id && x.day === day)) DB.event_cancels.push({ event_id: id, day }); });

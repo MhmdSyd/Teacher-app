@@ -14,7 +14,7 @@ It runs **100% on the phone** — there is no server and no public URL:
 
 ## 1) Build the APK (GitHub Actions)
 Push the repo to GitHub → **Actions → "Build Android app" → Run workflow** (it also runs on every push that touches `mobile/`).
-When it finishes, download the artifact **muallimi-android** → `muallimi.apk` (install on the phone) and `muallimi.aab` (for Play Store).
+When it finishes, download the artifact **muallimi-android** → `muallimi.apk` (install it on the phone). Only the APK is built; the `.aab` (Google Play upload format) is not needed for installing and is no longer produced.
 The run summary prints the **SHA-1** you need in step 2. Pushing a tag such as `v1.0.0` also attaches the APK to a GitHub Release.
 
 ## 2) One-time Google setup (login + Drive backup)
@@ -76,6 +76,17 @@ A mortarboard over a schedule card whose gold cell is the next lecture. Source: 
 * A payment belongs to the month in which it **becomes due**, following the student's own cycle (the reference date): مقدم + شهري → the cycle start; مؤخر + شهري → 5 days before the cycle ends (the last-5-days window). Each student has exactly one such payment in every month. A payment made late still counts in the month it was due, not in the month it was made.
 * "عدد الحصص" students have no calendar cycle: a payment counts in the month it was made, and in the **current** month they are also counted while مستحق الدفع / متأخر. A future month cannot be predicted for them, so it only contains the monthly students.
 * Students from before dated cycles (no reference date) use calendar months from the month they joined. Partial payments are collected as paid and the rest stays in المتبقي. Everything is recalculated every time the tab is opened, after each payment and when the app comes back to the foreground. API: `GET /payments/summary?month=YYYY-MM`. Tests: `tests/summary.test.js`.
+
+## الرئيسية + new-lecture form (v0.11)
+* **الرئيسية**: the greeting is just "مرحباً". The second card is now **الحصص المتبقية اليوم** (today's lectures that have not ended yet and are not cancelled; one in progress still counts). It redraws itself when a lecture ends, when the day changes and when the app comes back to the foreground.
+* **Lecture form**
+  * **الطلاب**: a dropdown with several selections and a name search (أ/إ/آ, ى/ي, ة/ه and diacritics are ignored; several words work in any order). Selected students appear as removable chips; with exactly one student his name is still the default title.
+  * **مكان الحصة** (was "العنوان"; the student's own address field is unchanged). The place options are still managed in Settings → "خيارات العنوان".
+  * **التكرار → متكرر أسبوعياً**: choose the days (السبت … الجمعة). The weekday of the date is preselected and follows the date until you pick days yourself; at least one day stays selected. The lecture repeats on every chosen day at the same time. If the date is not one of the chosen days, the first lecture is on the first chosen day after it (shown under the buttons). Series saved by older versions keep repeating every 7 days.
+    * "Cancel this day" / "delete this one" act on a single day. Editing "this and following" closes the old series the day before and starts a new one; editing the first lecture changes the whole series. Changing the days of a series forgets its single-day cancellations.
+    * Data: events carry `repeat_days` (JS weekdays, 0 = Sunday … 6 = Saturday); it is included in the encrypted backup. Tests: `tests/events.test.js`.
+  * **رابط الاجتماع → رابط محفوظ**: shows a dropdown of the links saved in Settings; choosing one fills the link field. When you edit a lecture whose link is a saved one, it is pre-selected.
+* UI checks: `npm i --no-save jsdom && node tests/ui/run.js` (headless, not part of `npm test`).
 
 ## Tests
 `npm test` runs the unit tests (payment cycles, lesson counter incl. the prepaid/postpaid rules, links, encryption, migration of old data) with plain Node, no install needed.

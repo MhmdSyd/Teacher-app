@@ -236,18 +236,25 @@ const lecRow = e => `<div class="c ${e.cancelled ? 'cx' : isPast(e) ? 'past' : '
   <span class="t">${esc(evWho(e))} · ${e.duration} دقيقة${e.location ? ' · ' + esc(e.location) : ''}</span>
   <div class="r" style="margin-top:4px">${e.cancelled ? '<span class="bd gr">ملغاة</span>' : isPast(e) ? '<span class="bd gr">انتهت</span>' : '<span></span>'}
     ${e.cancelled ? `<button class="s" style="min-height:40px" data-rx="${e.id}">إعادة تفعيل</button>` : `<button class="s danger" style="min-height:40px" data-cx="${e.id}">إلغاء الحصة</button>`}</div></div>`;
+// lectures of today that are not cancelled and have not finished yet (a lecture in progress still counts)
+const remainingOf = evs => evs.filter(e => e.kind === 'lecture' && !e.cancelled && evEnd(e) > Date.now()).length;
+// the home page keeps itself current: when a lecture ends (or the day changes) it is redrawn
+function homeTick() {
+  const c = $('remCnt'); if (S.screen !== 'home' || !c) return;
+  if (ymd(new Date()) !== c.dataset.day || remainingOf(S.events) !== +c.dataset.n) render();
+}
+setInterval(homeTick, 30000);
 SCREENS.home = async () => {
   const t0 = new Date();
   const [evs] = await Promise.all([api(`/events?from=${ymd(t0)}&to=${ymd(addDays(t0, 1))}`), loadStudents()]);
   S.events = evs;
   const now = Date.now(), lectures = evs.filter(e => e.kind === 'lecture'), active = lectures.filter(e => !e.cancelled);
   const next = active.find(e => evEnd(e) >= now);
-  const need = S.students.filter(s => s.status === 'due' || s.status === 'late').length;
-  const da = dayAction(evs);
-  return [`${hdr('مرحباً أ. ' + esc((S.me.name || localStorage.getItem('name') || '')), { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
+  const remaining = remainingOf(evs), da = dayAction(evs);
+  return [`${hdr('مرحباً', { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
   <div class="sc">
     <div class="r"><div class="c" style="flex:1"><span class="t">حصص اليوم</span><b style="font-size:26px">${active.length}</b>${lectures.length > active.length ? `<span class="t">ملغاة: ${lectures.length - active.length}</span>` : ''}</div>
-      <div class="c tap" style="flex:1" data-go="pay"><span class="t">طلاب بحاجة للدفع</span><b style="font-size:26px;color:${need ? '#991B1B' : 'inherit'}">${need}</b></div></div>
+      <div class="c" style="flex:1"><span class="t">الحصص المتبقية اليوم</span><b id="remCnt" data-n="${remaining}" data-day="${ymd(t0)}" style="font-size:26px">${remaining}</b></div></div>
     <div class="l">الحصة القادمة</div>
     ${next ? `<div class="c" style="border-right:6px solid #0F766E"><b>${esc(evTitle(next))}</b>
       <span class="t">${tm(new Date(next.start))} · ${next.duration} دقيقة · ${esc(evWho(next))}${next.location ? ' · ' + esc(next.location) : ''}</span>
@@ -347,23 +354,34 @@ async function deleteEvent() {
   await api(`/events/${S.ev.id}?occ=${S.ev.occ}&scope=${scope}`, 'DELETE'); toast('تم الحذف'); go('day');
 }
 const DURS = [15, 30, 45, 60];
+const WEEK = [[6, 'السبت'], [0, 'الأحد'], [1, 'الاثنين'], [2, 'الثلاثاء'], [3, 'الأربعاء'], [4, 'الخميس'], [5, 'الجمعة']]; // [JS weekday, name], Saturday first
 SCREENS.lecture = async () => {
-  await Promise.all([loadStudents(), loadLocations()]);
+  let links = []; // the teacher's saved meeting links (name + url)
+  await Promise.all([loadStudents(), loadLocations(), api('/links').then(r => { links = r; }, () => {})]);
   const e = S.ev, now = new Date();
+  const savedHit = e && e.link ? links.find(l => l.url === e.link) : null; // editing a lecture whose link is one of the saved ones
   const sel = new Set(e ? e.students.map(s => s.id) : []);
   const names = Object.fromEntries(S.students.map(s => [s.id, s.name]));
   const autoName = ids => ids.length === 1 ? (names[ids[0]] || '') : ''; // one student: his name is the default title
   const locs = S.locations.map(l => l.name); if (e && e.location && !locs.includes(e.location)) locs.push(e.location);
   const dur = e ? e.duration : 30, custom = !DURS.includes(dur);
   const e0 = e;
+  // days of the weekly repeat: the saved ones, else the weekday of the lecture's date (a lecture saved by the old version has no list)
+  const day0Of = e ? new Date(e.start.slice(0, 10) + 'T00:00') : S.day;
+  const repSel = new Set(e && e.repeat === 'weekly' && e.repeat_days && e.repeat_days.length ? e.repeat_days : [day0Of.getDay()]);
   return [`${hdr(e ? 'تعديل حصة' : 'حصة جديدة', { back: 'day' })}
   <div class="sc">
     ${e && e.cancelled ? '<div class="c t" style="background:#F1F3F3">هذه الحصة ملغاة؛ تظهر في الجدول بشكل معطّل ولا تُحتسب ضمن عدد حصص الطالب.</div>' : ''}<div class="l">الطلاب (فردي أو مجموعة)</div>
-    <div class="wrap" id="chips">${S.students.length ? S.students.map(s => `<button type="button" class="ch ${sel.has(s.id) ? 'sel' : ''}" data-sid="${s.id}" aria-pressed="${sel.has(s.id)}">${esc(s.name)}</button>`).join('') : '<span class="t">أضف طلاباً أولاً من صفحة الطلاب</span>'}</div>
+    ${S.students.length ? `<button type="button" class="i msb" id="msBtn" aria-haspopup="true" aria-expanded="false"><span id="msTxt"></span><span aria-hidden="true">▾</span></button>
+    <div class="msp" id="msPanel" hidden>
+      <input class="i" id="msQ" type="search" placeholder="ابحث باسم الطالب" aria-label="بحث عن طالب" autocomplete="off">
+      <div class="msl" id="msList" role="group" aria-label="الطلاب">${S.students.map(s => `<label class="msr" data-name="${esc(s.name)}"><input type="checkbox" data-sid="${s.id}" ${sel.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}</span></label>`).join('')}<div class="t msnone" id="msNone" hidden>لا يوجد طالب بهذا الاسم</div></div>
+      <div class="r"><button type="button" class="link" id="msClear">مسح الاختيار</button><button type="button" class="b" id="msDone" style="flex:none;min-height:40px;padding:0 26px">تم</button></div></div>
+    <div class="wrap" id="msChips"></div>` : '<span class="t">أضف طلاباً أولاً من صفحة الطلاب</span>'}
     ${fld('عنوان الحصة', 'ftl', { val: e ? (e.title || autoName([...sel])) : '', ph: 'اسم الطالب أو عنوان الحصة' })}
-    <label class="l" for="fl">العنوان</label>
-    <div class="r"><select class="i" id="fl"><option value="">بدون عنوان</option>${locs.map(n => `<option ${e && n === e.location ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <button class="s" id="addLoc" type="button" style="min-height:44px" aria-label="إضافة خيار عنوان">+</button></div>
+    <label class="l" for="fl">مكان الحصة</label>
+    <div class="r"><select class="i" id="fl"><option value="">بدون مكان</option>${locs.map(n => `<option ${e && n === e.location ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+      <button class="s" id="addLoc" type="button" style="min-height:44px" aria-label="إضافة مكان جديد">+</button></div>
     <div class="r"><div style="flex:1">${fld('التاريخ', 'fd', { type: 'date', val: e ? e.start.slice(0, 10) : ymd(S.day) })}</div>
       <div style="flex:1">${fld('البداية', 'ft', { type: 'time', val: e ? e.start.slice(11, 16) : `${pad(Math.min(23, now.getHours() + 1))}:00` })}</div></div>
     <label class="l" for="fdu">المدة</label>
@@ -371,11 +389,16 @@ SCREENS.lecture = async () => {
       <input class="i" id="fduc" type="number" min="5" inputmode="numeric" placeholder="بالدقائق" aria-label="مدة الحصة بالدقائق" value="${custom ? dur : ''}" style="${custom ? '' : 'display:none'}"></div>
     <div class="l">التكرار</div>
     <div class="seg" id="rep"><button type="button" data-r="weekly" class="${(e ? e.repeat : 'weekly') === 'weekly' ? 'act' : ''}">متكرر أسبوعياً</button><button type="button" data-r="none" class="${e && e.repeat !== 'weekly' ? 'act' : ''}">مرة واحدة</button></div>
-    <div id="repX" style="display:flex;flex-direction:column;gap:6px"><div class="t" id="repHint"></div>
+    <div id="repX" style="display:flex;flex-direction:column;gap:6px">
+      <div class="l" style="margin:0">أيام التكرار</div>
+      <div class="wrap" id="repDays">${WEEK.map(([n, nm]) => `<button type="button" class="ch ${repSel.has(n) ? 'sel' : ''}" data-d="${n}" aria-pressed="${repSel.has(n)}">${nm}</button>`).join('')}</div>
+      <div class="t" id="repHint"></div>
       ${fld('ينتهي في (اختياري)', 'fu', { type: 'date', val: e ? e.repeat_until : '' })}
       ${e && e.repeat === 'weekly' ? '<div class="t">التعديل يُطبَّق على هذا الموعد وما بعده.</div>' : ''}</div>
     <div class="l">رابط الاجتماع</div>
-    <div class="r"><button class="s" id="lmSaved" type="button" style="flex:1;min-height:44px">روابطي المحفوظة</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط Google Meet</button></div>
+    <div class="r"><button class="${savedHit ? 'b' : 's'}" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط Google Meet</button></div>
+    <div id="lmSelWrap" style="${savedHit ? '' : 'display:none'}"><label class="l" for="lmSel">اختر من روابطك المحفوظة</label>
+      <select class="i" id="lmSel"><option value="">اختر رابطاً…</option>${links.map(l => `<option value="${esc(l.url)}" ${savedHit && savedHit.id === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
     <input class="i" id="flk" dir="ltr" style="text-align:right" placeholder="الصق رابطاً أو اختر من الأعلى" value="${esc(e ? e.link : '')}" aria-label="رابط الاجتماع">
     <label class="l" for="fr">التنبيه قبل الموعد</label>${remSelect('fr', e ? e.reminder : S.settings.default_reminder)}
     <div class="err" id="err" role="alert"></div>
@@ -384,38 +407,79 @@ SCREENS.lecture = async () => {
   () => {
     let touched = !!(e0 && e0.title);
     $('ftl').oninput = () => { touched = true; };
-    const picked = () => [...$('chips').querySelectorAll('.sel')].map(b => +b.dataset.sid);
-    $('chips').querySelectorAll('[data-sid]').forEach(b => b.onclick = () => {
-      b.classList.toggle('sel'); b.setAttribute('aria-pressed', b.classList.contains('sel'));
-      if (!touched) $('ftl').value = autoName(picked());
-    });
-    $('fdu').onchange = () => { const c = $('fdu').value === 'custom'; $('fduc').style.display = c ? '' : 'none'; if (c) $('fduc').focus(); };
-    const mode = on => { $('lmSaved').className = on === 's' ? 'b' : 's'; $('lmNew').className = on === 'n' ? 'b' : 's'; $('lmSaved').style.cssText = 'flex:1;min-height:44px'; $('lmNew').style.cssText = 'flex:1;min-height:44px;font-size:14px'; };
-    $('lmSaved').onclick = async () => {
-      let links = []; try { links = await api('/links'); } catch (x) { return toast(x.message, 'warn'); }
-      if (!links.length) return toast('لم تحفظ أي رابط بعد. أضفه من الإعدادات.', 'warn');
-      const url = links.length === 1 ? links[0].url : await choiceDlg('اختر رابطاً', 'الروابط المحفوظة في الإعدادات', links.map(l => [esc(l.name), l.url, 'b']));
-      if (!url) return;
-      $('flk').value = url; mode('s');
+    // students: multi-select dropdown with a name search (Arabic-friendly: أ/إ/آ, ى/ي, ة/ه and diacritics are ignored)
+    const norm = t => String(t || '').toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim();
+    const selected = new Set(sel);
+    const picked = () => S.students.filter(s => selected.has(s.id)).map(s => s.id);
+    const paintMs = () => {
+      if (!$('msBtn')) return;
+      const arr = S.students.filter(s => selected.has(s.id));
+      $('msTxt').textContent = !arr.length ? 'اختر الطلاب' : arr.length <= 2 ? arr.map(s => s.name).join('، ') : `${arr[0].name}، ${arr[1].name} +${arr.length - 2}`;
+      $('msTxt').className = arr.length ? '' : 't';
+      $('msChips').innerHTML = arr.map(s => `<button type="button" class="ch sel" data-rm="${s.id}" aria-label="إزالة ${esc(s.name)}">${esc(s.name)} ✕</button>`).join('');
+      $('msChips').querySelectorAll('[data-rm]').forEach(b => b.onclick = () => toggleStu(+b.dataset.rm, false));
     };
+    const toggleStu = (id, on) => {
+      if (on) selected.add(id); else selected.delete(id);
+      const cb = $('msList').querySelector(`[data-sid="${id}"]`); if (cb) cb.checked = on;
+      if (!touched) $('ftl').value = autoName(picked());
+      paintMs();
+    };
+    const filterMs = () => {
+      const toks = norm($('msQ').value).split(' ').filter(Boolean); let shown = 0;
+      $('msList').querySelectorAll('.msr').forEach(r => { const n = norm(r.dataset.name), ok = toks.every(t => n.includes(t)); r.hidden = !ok; if (ok) shown++; });
+      $('msNone').hidden = shown > 0;
+    };
+    if ($('msBtn')) {
+      paintMs();
+      $('msBtn').onclick = () => {
+        const open = $('msPanel').hidden; $('msPanel').hidden = !open; $('msBtn').setAttribute('aria-expanded', open);
+        if (open) { $('msQ').value = ''; filterMs(); setTimeout(() => { const q = $('msQ'); if (q) q.focus(); }, 0); }
+      };
+      $('msQ').oninput = filterMs;
+      $('msList').onchange = ev => { const cb = ev.target.closest('[data-sid]'); if (cb) toggleStu(+cb.dataset.sid, cb.checked); };
+      $('msClear').onclick = () => { [...selected].forEach(id => toggleStu(id, false)); };
+      $('msDone').onclick = () => { $('msPanel').hidden = true; $('msBtn').setAttribute('aria-expanded', 'false'); };
+    }
+    $('fdu').onchange = () => { const c = $('fdu').value === 'custom'; $('fduc').style.display = c ? '' : 'none'; if (c) $('fduc').focus(); };
+    const mode = on => { $('lmSelWrap').style.display = on === 's' ? '' : 'none'; $('lmSaved').className = on === 's' ? 'b' : 's'; $('lmNew').className = on === 'n' ? 'b' : 's'; $('lmSaved').style.cssText = 'flex:1;min-height:44px'; $('lmNew').style.cssText = 'flex:1;min-height:44px;font-size:14px'; };
+    $('lmSaved').onclick = () => {
+      if (!links.length) return toast('لم تحفظ أي رابط بعد. أضفه من الإعدادات.', 'warn');
+      mode('s'); $('lmSel').focus();
+    };
+    $('lmSel').onchange = () => { if ($('lmSel').value) $('flk').value = $('lmSel').value; };
     $('lmNew').onclick = async () => {
       const b = $('lmNew'), txt = b.textContent; b.disabled = true; b.textContent = 'جارٍ الإنشاء…';
       try { const r = await api('/meet/new', 'POST'); $('flk').value = r.url; mode('n'); toast('تم إنشاء رابط Google Meet', 'ok'); }
       catch (x) { toast(x.message, 'warn'); }
       b.disabled = false; b.textContent = txt;
     };
-    $('flk').oninput = () => mode('');
-    let rep = e0 ? e0.repeat : 'weekly';
+    $('flk').oninput = () => { mode(''); $('lmSel').value = ''; };
+    let rep = e0 ? e0.repeat : 'weekly', daysTouched = !!(e0 && e0.repeat === 'weekly' && e0.repeat_days && e0.repeat_days.length > 1);
+    const days = new Set(repSel);
+    const dateOf = () => ($('fd').value ? new Date($('fd').value + 'T00:00') : null);
     const paintRep = () => {
       $('rep').querySelectorAll('[data-r]').forEach(b => b.classList.toggle('act', b.dataset.r === rep));
       $('repX').style.display = rep === 'weekly' ? 'flex' : 'none';
-      const dd = $('fd').value ? new Date($('fd').value + 'T00:00') : null;
-      $('repHint').textContent = dd ? `يتكرر كل ${dd.toLocaleDateString(L, { weekday: 'long' })} في نفس الوقت` : '';
+      $('repDays').querySelectorAll('[data-d]').forEach(b => { const on = days.has(+b.dataset.d); b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on); });
+      const dd = dateOf(), names = WEEK.filter(([n]) => days.has(n)).map(([, nm]) => nm);
+      if (!dd || !names.length) { $('repHint').textContent = names.length ? '' : 'اختر يوماً واحداً على الأقل'; return; }
+      let first = new Date(dd); while (!days.has(first.getDay())) first = addDays(first, 1);   // the first lecture is on the first chosen day from the date
+      $('repHint').textContent = `يتكرر كل ${names.join(' و')} في نفس الوقت` + (first.getTime() !== dd.getTime() ? ` · أول حصة: ${first.toLocaleDateString(L, { weekday: 'long', day: 'numeric', month: 'long' })}` : '');
     };
     $('rep').querySelectorAll('[data-r]').forEach(b => b.onclick = () => { rep = b.dataset.r; paintRep(); });
-    $('fd').onchange = paintRep; paintRep();
+    $('repDays').querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+      const n = +b.dataset.d; daysTouched = true;
+      if (days.has(n)) { if (days.size > 1) days.delete(n); } else days.add(n);    // at least one day stays selected
+      paintRep();
+    });
+    $('fd').onchange = () => { // until the teacher picks days himself, the repeat day simply follows the date
+      const dd = dateOf(); if (dd && !daysTouched) { days.clear(); days.add(dd.getDay()); }
+      paintRep();
+    };
+    paintRep();
     $('addLoc').onclick = async () => {
-      const n = (prompt('اسم العنوان الجديد') || '').trim(); if (!n) return;
+      const n = (prompt('اسم المكان الجديد') || '').trim(); if (!n) return;
       try { await api('/locations', 'POST', { name: n }); await loadLocations(); const o = document.createElement('option'); o.textContent = n; $('fl').appendChild(o); $('fl').value = n; }
       catch (x) { toast(x.message, 'warn'); }
     };
@@ -423,7 +487,7 @@ SCREENS.lecture = async () => {
       if (!$('fd').value || !$('ft').value) return err('اختر التاريخ والوقت');
       const dv = $('fdu').value === 'custom' ? +$('fduc').value : +$('fdu').value;
       if (!(dv >= 5)) return err('مدة الحصة 5 دقائق على الأقل');
-      saveEvent({ kind: 'lecture', title: $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', student_ids: picked() });
+      saveEvent({ kind: 'lecture', title: $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', repeat_days: rep === 'weekly' ? [...days] : [], student_ids: picked() });
     };
     if ($('del')) $('del').onclick = deleteEvent;
     const back = () => go('day', { view: 'day', day: new Date(e0.start) });
@@ -597,7 +661,7 @@ SCREENS.pay = async () => {
   }];
 };
 // coming back to the app: statuses (and so the amounts) may have changed while it was in the background
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.screen === 'pay') render(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (S.screen === 'pay' || S.screen === 'home')) render(); });
 
 /* ---------- settings ---------- */
 SCREENS.settings = async () => [`${hdr('الإعدادات')}<div class="sc">

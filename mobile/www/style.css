@@ -97,3 +97,13 @@ textarea.i{padding:8px 12px;min-height:70px}
 .fin .c{flex:1;min-width:0;padding:10px 6px;align-items:center;text-align:center;gap:2px}
 .fin .c .t{font-size:12px}
 .fin .c b{font-size:19px;line-height:1.2;overflow-wrap:anywhere}
+/* lecture form: students multi-select dropdown */
+.msb{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:start;cursor:pointer}
+.msp{display:flex;flex-direction:column;gap:8px;background:#fff;border:1.5px solid var(--bd);border-radius:12px;padding:8px}
+.msp[hidden]{display:none}
+.msl{max-height:240px;overflow:auto;display:flex;flex-direction:column}
+.msr{display:flex;align-items:center;gap:10px;min-height:46px;padding:0 8px;border-bottom:1px solid var(--bd);font:600 15px Cairo,Tahoma,sans-serif;cursor:pointer}
+.msr[hidden]{display:none}
+.msr input{width:22px;height:22px;accent-color:var(--pri);flex:none}
+.msnone{padding:12px;text-align:center}
+.msnone[hidden]{display:none}
