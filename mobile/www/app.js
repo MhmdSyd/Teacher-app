@@ -643,9 +643,9 @@ SCREENS.pay = async () => {
   return [`${hdr('المدفوعات')}<div class="sc">
   <div class="r"><div class="c" style="flex:1"><span class="t">إجمالي الطلاب</span><b style="font-size:24px">${S.students.length}</b></div><div class="c g" style="flex:1"><span class="t">تم الدفع</span><b style="font-size:24px">${c('paid')}</b></div></div>
   <div class="r"><div class="c o" style="flex:1"><span class="t">مستحق الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
-  <div class="mb"><button class="mbb" id="mPrev" aria-label="الشهر السابق">›</button>
+  <div class="mb"><button class="mbb" id="mPrev" aria-label="الشهر السابق">‹</button>
     <div class="mc"><b>${monthOf(S.payMonth).toLocaleDateString(L, { month: 'long', year: 'numeric' })}</b>${S.payMonth === curM ? '<span class="t">الشهر الحالي</span>' : '<button class="link" id="mNow">العودة للشهر الحالي</button>'}</div>
-    <button class="mbb" id="mNext" aria-label="الشهر التالي">‹</button></div>
+    <button class="mbb" id="mNext" aria-label="الشهر التالي">›</button></div>
   <div class="fin">
     <div class="c"><span class="t">المبلغ المتوقع</span><b>${money(sm.expected)}</b><span class="t">ج.م · ${sm.students} طالب</span></div>
     <div class="c g"><span class="t">المبلغ المُحصل</span><b>${money(sm.collected)}</b><span class="t">ج.م</span></div>
