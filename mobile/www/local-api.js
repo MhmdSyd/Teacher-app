@@ -842,7 +842,7 @@
   // Google Meet: creates a new meeting space (Meet REST API) and returns its link
   route('POST', '/meet/new', async c => {
     const t = current(c);
-    if (!t.google_sub) fail(400, 'إنشاء رابط Google Meet يتطلب تسجيل الدخول بحساب Google');
+    if (!t.google_sub) fail(400, 'إنشاء رابط جديد يتطلب تسجيل الدخول بحساب Google');
     const r = await withDrive(t, (n, o) => n.meetCreate(o));
     return { url: r.url };
   });
