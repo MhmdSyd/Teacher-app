@@ -162,15 +162,15 @@ function nextText(s) {
   if (s.cycle_start) { // monthly, counted from a date
     const f = x => dShort(new Date(x + 'T00:00'));
     if (s.status === 'late') return 'عن دورة ' + f(s.cycle_start);
-    return s.status === 'due' ? 'حتى ' + f(s.due_date) : f(s.due_date);
+    return s.status === 'due' ? f(s.due_date) : f(s.due_date);
   }
   const now = new Date(), cur = now.toLocaleDateString(L, { month: 'long' });
   const nxt = new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleDateString(L, { month: 'long' });
   const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   if (s.status === 'late') return 'عن شهر ' + monthOf(s.pay_month).toLocaleDateString(L, { month: 'long' });
-  if (s.pay_type === 'prepaid') return s.status === 'due' ? `حتى 5 ${cur}` : `1 ${nxt}`;
+  if (s.pay_type === 'prepaid') return s.status === 'due' ? `5 ${cur}` : `1 ${nxt}`;
   const open = (y, m) => new Date(y, m + 1, 0).getDate() - 4;   // postpaid: the last 5 days of the month
-  return s.status === 'due' ? `حتى ${last} ${cur}` : s.status === 'paid' ? `${open(now.getFullYear(), now.getMonth() + 1)} ${nxt}` : `${open(now.getFullYear(), now.getMonth())} ${cur}`;
+  return s.status === 'due' ? `${last} ${cur}` : s.status === 'paid' ? `${open(now.getFullYear(), now.getMonth() + 1)} ${nxt}` : `${open(now.getFullYear(), now.getMonth())} ${cur}`;
 }
 const loadStudents = async () => { S.students = await api('/students'); S.late = S.students.filter(s => s.status === 'late').length; };
 const loadLocations = async () => { S.locations = await api('/locations'); };
@@ -398,7 +398,7 @@ SCREENS.lecture = async () => {
       ${fld('ينتهي في (اختياري)', 'fu', { type: 'date', val: e ? e.repeat_until : '' })}
       ${e && e.repeat === 'weekly' ? '<div class="t">التعديل يُطبَّق على هذا الموعد وما بعده.</div>' : ''}</div>
     <div class="l">رابط الاجتماع</div>
-    <div class="r"><button class="${savedHit ? 'b' : 's'}" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط جوجل</button></div>
+    <div class="r"><button class="${savedHit ? 'b' : 's'}" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط Google Meet</button></div>
     <div id="lmSelWrap" style="${savedHit ? '' : 'display:none'}"><label class="l" for="lmSel">اختر من روابطك المحفوظة</label>
       <select class="i" id="lmSel"><option value="">اختر رابطاً…</option>${links.map(l => `<option value="${esc(l.url)}" ${savedHit && savedHit.id === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
     <input class="i" id="flk" dir="ltr" style="text-align:right" placeholder="الصق رابطاً أو اختر من الأعلى" value="${esc(e ? e.link : '')}" aria-label="رابط الاجتماع">
@@ -452,7 +452,7 @@ SCREENS.lecture = async () => {
     $('lmSel').onchange = () => { if ($('lmSel').value) $('flk').value = $('lmSel').value; };
     $('lmNew').onclick = async () => {
       const b = $('lmNew'), txt = b.textContent; b.disabled = true; b.textContent = 'جارٍ الإنشاء…';
-      try { const r = await api('/meet/new', 'POST'); $('flk').value = r.url; mode('n'); toast('تم إنشاء رابط اجتماع جوجل', 'ok'); }
+      try { const r = await api('/meet/new', 'POST'); $('flk').value = r.url; mode('n'); toast('تم إنشاء رابط Google Meet', 'ok'); }
       catch (x) { toast(x.message, 'warn'); }
       b.disabled = false; b.textContent = txt;
     };
@@ -524,7 +524,7 @@ SCREENS.busy = async () => {
 
 /* ---------- students ---------- */
 const stCard = s => `<div class="c tap" data-sd="${s.id}"><div class="r"><b>${esc(s.name)}</b>${badge(s.status)}</div>
-  <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]} · القادم: ${nextText(s)}</span>
+  <span class="t">${s.fee} ج.م · ${CALC[s.calc] || CALC.monthly} - ${TYPE[s.pay_type]} (${nextText(s)})</span>
   ${s.lectures && s.lectures.length ? `<span class="t" style="color:var(--pri);font-weight:600">${esc(Sched.text(s.lectures))}</span>` : ''}</div>`;
 function stList() {
   const list = S.students.filter(s => (S.filter === 'all' || s.status === S.filter) && s.name.includes(S.q.trim()));
@@ -666,10 +666,10 @@ SCREENS.pay = async () => {
   const need = S.students.filter(s => s.status === 'late' || s.status === 'due').sort((a, b) => (a.status === 'late' ? 0 : 1) - (b.status === 'late' ? 0 : 1));
   return [`${hdr('المدفوعات')}<div class="sc">
   <div class="r"><div class="c" style="flex:1"><span class="t">إجمالي الطلاب</span><b style="font-size:24px">${S.students.length}</b></div><div class="c g" style="flex:1"><span class="t">تم الدفع</span><b style="font-size:24px">${c('paid')}</b></div></div>
-  <div class="r"><div class="c o" style="flex:1"><span class="t">مستحق الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
-  <div class="mb"><button class="mbb" id="mPrev" aria-label="الشهر السابق">‹</button>
+  <div class="r"><div class="c o" style="flex:1"><span class="t">حان وقت الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
+  <div class="mb"><button class="mbb" id="mPrev" aria-label="الشهر السابق">›</button>
     <div class="mc"><b>${monthOf(S.payMonth).toLocaleDateString(L, { month: 'long', year: 'numeric' })}</b>${S.payMonth === curM ? '<span class="t">الشهر الحالي</span>' : '<button class="link" id="mNow">العودة للشهر الحالي</button>'}</div>
-    <button class="mbb" id="mNext" aria-label="الشهر التالي">›</button></div>
+    <button class="mbb" id="mNext" aria-label="الشهر التالي">‹</button></div>
   <div class="fin">
     <div class="c"><span class="t">المبلغ المتوقع</span><b>${money(sm.expected)}</b><span class="t">ج.م · ${sm.students} طالب</span></div>
     <div class="c g"><span class="t">المبلغ المُحصل</span><b>${money(sm.collected)}</b><span class="t">ج.م</span></div>

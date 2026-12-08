@@ -106,3 +106,9 @@ Quick UI check without a phone: serve `www/` (e.g. `npx serve www`) — local ac
 * **Existing data**: the web app's SQLite data is not moved automatically. Export from the web app with its backup, or re-enter data; the web backup JSON format is accepted by *Restore*.
 * The built-in test account `teacher` / `1234` still exists (as in the web app) — local to the phone.
 * Reminders are scheduled for the next 14 days each time the app opens or data changes.
+
+## v0.14 (changes since v0.11)
+* **الرئيسية**: the greeting shows the teacher's name ("مرحباً محمد").
+* **Late-payment alert** (in-app message and device notification) appears once per day.
+* **Student ↔ lectures**: the student card and details show the repeating schedule (e.g. `السبت - الثلاثاء . الساعة : 8:30 م`, group lectures marked «جماعية»). In the student edit form, a section lists his repeating lectures with **تعديل** and **+ حصة جديدة لهذا الطالب**; the form is saved first and the lecture screen returns to it. A single-student lecture whose title is the student's name is stored with no title, so it follows renames (`www/sched.js` builds the text).
+* **Student card line 2**: `fee · cycle - type (next payment)`, e.g. `300 ج.م · شهري - مقدم (10 ديسمبر)`; no age, no «القادم:» and no «حتى».

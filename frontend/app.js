@@ -14,7 +14,7 @@ const dLong = d => d.toLocaleDateString(L, { weekday: 'long', day: 'numeric', mo
 const dShort = d => d.toLocaleDateString(L, { day: 'numeric', month: 'long' });
 const monthOf = ym => { const [y, m] = ym.split('-'); return new Date(+y, +m - 1, 1); };
 
-const STATUS = { paid: ['تم الدفع', 'g'], due: ['مستحق الدفع', 'o'], late: ['متأخر', 'rd'], not_due: ['غير مستحق الدفع', 'gr'] };
+const STATUS = { paid: ['تم الدفع', 'g'], due: ['حان وقت الدفع', 'o'], late: ['متأخر', 'rd'], not_due: ['بانتظار الدفع', 'gr'] };
 const TYPE = { prepaid: 'مسبق الدفع', postpaid: 'آجل الدفع' };
 const badge = st => `<span class="bd ${STATUS[st][1]}">${STATUS[st][0]}</span>`;
 
@@ -279,7 +279,7 @@ function stList() {
 }
 SCREENS.students = async () => {
   await loadStudents();
-  const F = [['all', 'الكل'], ['paid', 'تم الدفع'], ['due', 'مستحق الدفع'], ['late', 'متأخر']];
+  const F = [['all', 'الكل'], ['paid', 'تم الدفع'], ['due', 'حان وقت الدفع'], ['late', 'متأخر']];
   return [`${hdr('الطلاب', { act: '<button class="ch" data-go="sform">+ إضافة</button>' })}
   <div class="sc"><input class="i" id="q" placeholder="ابحث باسم الطالب…" aria-label="بحث" value="${esc(S.q)}">
   <div class="wrap" id="fl">${F.map(([k, l]) => `<button class="ch ${S.filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
@@ -349,7 +349,7 @@ SCREENS.pay = async () => {
   const need = S.students.filter(s => s.status === 'late' || s.status === 'due').sort((a, b) => (a.status === 'late' ? 0 : 1) - (b.status === 'late' ? 0 : 1));
   return [`${hdr('المدفوعات')}<div class="sc">
   <div class="r"><div class="c" style="flex:1"><span class="t">إجمالي الطلاب</span><b style="font-size:24px">${S.students.length}</b></div><div class="c g" style="flex:1"><span class="t">تم الدفع</span><b style="font-size:24px">${c('paid')}</b></div></div>
-  <div class="r"><div class="c o" style="flex:1"><span class="t">مستحق الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
+  <div class="r"><div class="c o" style="flex:1"><span class="t">حان وقت الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
   <div class="l">يحتاجون متابعة</div>
   ${need.length ? need.map(s => `<div class="c tap" data-sd="${s.id}"><div class="r"><b>${esc(s.name)}</b>${badge(s.status)}</div><span class="t">${s.fee} ج.م · ${TYPE[s.pay_type]} · ${nextText(s)}</span></div>`).join('') : '<div class="c t">لا توجد مدفوعات مستحقة 👍</div>'}</div>`,
   () => app.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => go('sdet', { cur: +b.dataset.sd }))];

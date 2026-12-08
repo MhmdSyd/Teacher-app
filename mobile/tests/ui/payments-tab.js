@@ -39,6 +39,6 @@ const www = path.join(__dirname, '../../www');
   const e = (await api('/students')).find(s => s.name === 'E'); await api(`/students/${e.id}/pay`, 'POST', {});
   E('render()'); await sleep(300); assert.deepEqual(cards().map(c => c.value), ['700', '500', '200']);
   // the existing counters are still there
-  const txt = w.document.body.textContent; for (const k of ['إجمالي الطلاب', 'تم الدفع', 'مستحق الدفع', 'متأخر', 'يحتاجون متابعة']) assert.ok(txt.includes(k), k);
+  const txt = w.document.body.textContent; for (const k of ['إجمالي الطلاب', 'تم الدفع', 'حان وقت الدفع', 'متأخر', 'يحتاجون متابعة']) assert.ok(txt.includes(k), k);
   assert.deepEqual(errs, [], 'no script errors'); console.log('PAY TAB UI OK'); process.exit(0);
 })().catch(e => { console.error('FAIL', e && (e.message || e)); process.exit(1); });
