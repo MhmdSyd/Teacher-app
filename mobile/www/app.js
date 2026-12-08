@@ -29,7 +29,7 @@ const S = {
 };
 
 /* ---------- helpers ---------- */
-function logout() { ['token', 'name', 'setup', 'restore_offer'].forEach(k => localStorage.removeItem(k)); location.href = 'index.html'; }
+function logout() { ['token', 'name', 'setup', 'restore_offer', 'lateAlertDay'].forEach(k => localStorage.removeItem(k)); location.href = 'index.html'; }
 async function api(path, method = 'GET', body) {
   try {
     const d = await LocalAPI.call(path, method, body);
@@ -251,7 +251,7 @@ SCREENS.home = async () => {
   const now = Date.now(), lectures = evs.filter(e => e.kind === 'lecture'), active = lectures.filter(e => !e.cancelled);
   const next = active.find(e => evEnd(e) >= now);
   const remaining = remainingOf(evs), da = dayAction(evs);
-  return [`${hdr('مرحباً', { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
+  return [`${hdr('مرحباً' + (S.me.name ? ' ' + esc(S.me.name) : ''), { act: `<span class="t" style="color:#CDEBE7">${dLong(t0)}</span>` })}
   <div class="sc">
     <div class="r"><div class="c" style="flex:1"><span class="t">حصص اليوم</span><b style="font-size:26px">${active.length}</b>${lectures.length > active.length ? `<span class="t">ملغاة: ${lectures.length - active.length}</span>` : ''}</div>
       <div class="c" style="flex:1"><span class="t">الحصص المتبقية اليوم</span><b id="remCnt" data-n="${remaining}" data-day="${ymd(t0)}" style="font-size:26px">${remaining}</b></div></div>
@@ -817,7 +817,12 @@ async function checkNotifs() {
   let n; try { n = await api('/notifications'); } catch { return; }
   S.late = n.late.length;
   const dot = $('payDot'); if (dot) dot.textContent = S.late || '';
-  if (n.late.length > lastLate && n.late.length > 0) { const m = `لديك ${n.late.length} طالب متأخر في الدفع`; toast(m, 'warn'); browserNotify('تنبيه الدفع', m); }
+  // late-payment alert (in-app pill + device notification): once per calendar day, however often the app is opened
+  const today = new Date().toLocaleDateString('en-CA'); let seen = ''; try { seen = localStorage.getItem('lateAlertDay') || ''; } catch { /* ignore */ }
+  if (n.late.length > 0 && seen !== today) {
+    try { localStorage.setItem('lateAlertDay', today); } catch { /* ignore */ }
+    const m = `لديك ${n.late.length} طالب متأخر في الدفع`; toast(m, 'warn'); browserNotify('تنبيه الدفع', m);
+  }
   lastLate = n.late.length;
   if (n.due.length > lastDue && lastDue >= 0) { const m = `لديك ${n.due.length} طالب مستحق للدفع`; toast(m, 'warn'); browserNotify('تنبيه الدفع', m); }
   lastDue = n.due.length;
