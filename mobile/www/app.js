@@ -13,6 +13,9 @@ const tm = d => d.toLocaleTimeString(L, { hour: 'numeric', minute: '2-digit' });
 const dLong = d => d.toLocaleDateString(L, { weekday: 'long', day: 'numeric', month: 'long' });
 const dShort = d => d.toLocaleDateString(L, { day: 'numeric', month: 'long' });
 const monthOf = ym => { const [y, m] = ym.split('-'); return new Date(+y, +m - 1, 1); };
+const ymKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const shiftMonth = (M, n) => { const [y, m] = M.split('-').map(Number); return ymKey(new Date(y, m - 1 + n, 1)); };
+const money = n => (+n || 0).toLocaleString(L, { maximumFractionDigits: 2 });
 
 const STATUS = { paid: ['تم الدفع', 'g'], due: ['مستحق الدفع', 'o'], late: ['متأخر', 'rd'], not_due: ['غير مستحق الدفع', 'gr'] };
 const TYPE = { prepaid: 'مقدم', postpaid: 'مؤخر' };
@@ -568,16 +571,33 @@ SCREENS.sform = async () => {
 
 /* ---------- payments ---------- */
 SCREENS.pay = async () => {
-  await loadStudents();
+  S.payMonth = S.payMonth || ymKey(new Date());          // the month whose financial summary is shown
+  const [sm] = await Promise.all([api('/payments/summary?month=' + S.payMonth), loadStudents()]);
+  const curM = ymKey(new Date()), remCls = sm.remaining > 0 ? (S.payMonth < curM ? 'rd' : 'o') : 'g';   // red = unpaid amount of a month that is over
   const c = k => S.students.filter(s => s.status === k).length;
   const need = S.students.filter(s => s.status === 'late' || s.status === 'due').sort((a, b) => (a.status === 'late' ? 0 : 1) - (b.status === 'late' ? 0 : 1));
   return [`${hdr('المدفوعات')}<div class="sc">
   <div class="r"><div class="c" style="flex:1"><span class="t">إجمالي الطلاب</span><b style="font-size:24px">${S.students.length}</b></div><div class="c g" style="flex:1"><span class="t">تم الدفع</span><b style="font-size:24px">${c('paid')}</b></div></div>
   <div class="r"><div class="c o" style="flex:1"><span class="t">حان وقت الدفع</span><b style="font-size:24px">${c('due')}</b></div><div class="c rd" style="flex:1"><span class="t">متأخر</span><b style="font-size:24px">${c('late')}</b></div></div>
+  <div class="mb"><button class="mbb" id="mPrev" aria-label="الشهر السابق">›</button>
+    <div class="mc"><b>${monthOf(S.payMonth).toLocaleDateString(L, { month: 'long', year: 'numeric' })}</b>${S.payMonth === curM ? '<span class="t">الشهر الحالي</span>' : '<button class="link" id="mNow">العودة للشهر الحالي</button>'}</div>
+    <button class="mbb" id="mNext" aria-label="الشهر التالي">‹</button></div>
+  <div class="fin">
+    <div class="c"><span class="t">المبلغ المتوقع</span><b>${money(sm.expected)}</b><span class="t">ج.م · ${sm.students} طالب</span></div>
+    <div class="c g"><span class="t">المبلغ المُحصل</span><b>${money(sm.collected)}</b><span class="t">ج.م</span></div>
+    <div class="c ${remCls}"><span class="t">المبلغ المتبقي</span><b>${money(sm.remaining)}</b><span class="t">ج.م</span></div></div>
+  <span class="t" style="font-size:12px;text-align:center">تُحسب كل دفعة في الشهر الذي يحين فيه موعد استحقاقها حسب دورة كل طالب · طلاب «عدد الحصص» حسب شهر الدفع</span>
   <div class="l">يحتاجون متابعة</div>
   ${need.length ? need.map(s => `<div class="c tap" data-sd="${s.id}"><div class="r"><b>${esc(s.name)}</b>${badge(s.status)}</div><span class="t">${s.fee} ج.م · ${TYPE[s.pay_type]} · ${nextText(s)}</span></div>`).join('') : '<div class="c t">لا توجد مدفوعات مستحقة 👍</div>'}</div>`,
-  () => app.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => go('sdet', { cur: +b.dataset.sd }))];
+  () => {
+    app.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => go('sdet', { cur: +b.dataset.sd }));
+    $('mPrev').onclick = () => { S.payMonth = shiftMonth(S.payMonth, -1); render(); };
+    $('mNext').onclick = () => { S.payMonth = shiftMonth(S.payMonth, 1); render(); };
+    if ($('mNow')) $('mNow').onclick = () => { S.payMonth = ymKey(new Date()); render(); };
+  }];
 };
+// coming back to the app: statuses (and so the amounts) may have changed while it was in the background
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.screen === 'pay') render(); });
 
 /* ---------- settings ---------- */
 SCREENS.settings = async () => [`${hdr('الإعدادات')}<div class="sc">

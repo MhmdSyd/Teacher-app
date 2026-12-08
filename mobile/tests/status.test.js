@@ -15,6 +15,7 @@ const d = (y, m, dd) => new Date(y, m - 1, dd);
 const P2 = n => String(n).padStart(2, '0'), ymd = x => `${x.getFullYear()}-${P2(x.getMonth() + 1)}-${P2(x.getDate())}`;
 const addD = (x, n) => { const y = new Date(x); y.setDate(y.getDate() + n); return y; };
 const ymdhm = x => `${ymd(x)}T${P2(x.getHours())}:${P2(x.getMinutes())}`;
+const FIXED = '2027-01-30T12:00:00', fixedNow = () => new Date(2027, 0, 30, 12, 0, 0);   // groups that depend on the time of day run on a frozen clock
 let groups = 0; const ok = name => { groups++; console.log('  ✓', name); };
 
 async function session(fixed) {
@@ -88,7 +89,7 @@ async function session(fixed) {
      - counter reaches the cycle total -> reset to 0, new unpaid cycle
      - paid -> paid immediately and stays paid until the cycle is over
      ===================================================================== */
-  { const { api, D, tid } = await session(); const now = new Date(), N = 8;
+  { const { api, D, tid } = await session(FIXED); const now = fixedNow(), N = 8;
     await api('/students', 'POST', { name: 'س', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: N, lesson_count: 0 });
     const sid = (await api('/students'))[0].id;
     // 12 finished one-off lectures (the last 12 days, 10:00) so the counter can be driven day by day
@@ -114,7 +115,7 @@ async function session(fixed) {
     ok('S2 مقدم + حصص: thresholds and reset'); }
 
   { // payment: paid immediately, counter untouched, stays paid until the cycle ends, history kept; paid students are not re-evaluated by the counter
-    const { api, D, tid } = await session(); const now = new Date();
+    const { api, D, tid } = await session(FIXED); const now = fixedNow();
     await api('/students', 'POST', { name: 'ص', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 5 });  // 5 lectures in, unpaid -> late
     await api('/students', 'POST', { name: 'ض', calc: 'lessons', pay_type: 'prepaid', fee: 400, lessons_per: 8, lesson_count: 0 });  // fresh -> due
     const by = async () => Object.fromEntries((await api('/students')).map(x => [x.name, x]));
@@ -152,7 +153,7 @@ async function session(fixed) {
     for (const c of [0, 3, 7]) assert.equal(st(c, { lessons_paid: 1 }), 'paid');
     ok('S3 مؤخر + حصص: thresholds'); }
 
-  { const { api, D, tid } = await session(); const now = new Date(), N = 8;
+  { const { api, D, tid } = await session(FIXED); const now = fixedNow(), N = 8;
     for (const [name, c] of [['a', 0], ['b', 7], ['c', 8], ['d', 9], ['e', 3]])
       await api('/students', 'POST', { name, calc: 'lessons', pay_type: 'postpaid', fee: 500, lessons_per: N, lesson_count: c });
     const by = async () => Object.fromEntries((await api('/students')).map(x => [x.name, x]));

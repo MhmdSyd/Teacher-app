@@ -71,6 +71,12 @@ Settings → روابط الاجتماعات keeps any number of links, each wit
 ## App logo (v0.07)
 A mortarboard over a schedule card whose gold cell is the next lecture. Source: `branding/logo.svg` (`branding/make_logo.py` regenerates the PNGs in `assets/`: launcher icon, adaptive foreground/background, splash). The login-page logo is animated (tap it).
 
+## Financial summary per month (المدفوعات tab, v0.09)
+* Under the student counters: a month switcher (‹ ›, plus "العودة للشهر الحالي") and three cards for the selected month: **المبلغ المتوقع** (sum of the students' "المبلغ" for every payment that falls due that month), **المبلغ المُحصل** (what was paid for those payments) and **المبلغ المتبقي** (what is still owed; red when the month is already over, amber otherwise, green when nothing is left).
+* A payment belongs to the month in which it **becomes due**, following the student's own cycle (the reference date): مقدم + شهري → the cycle start; مؤخر + شهري → 5 days before the cycle ends (the last-5-days window). Each student has exactly one such payment in every month. A payment made late still counts in the month it was due, not in the month it was made.
+* "عدد الحصص" students have no calendar cycle: a payment counts in the month it was made, and in the **current** month they are also counted while مستحق الدفع / متأخر. A future month cannot be predicted for them, so it only contains the monthly students.
+* Students from before dated cycles (no reference date) use calendar months from the month they joined. Partial payments are collected as paid and the rest stays in المتبقي. Everything is recalculated every time the tab is opened, after each payment and when the app comes back to the foreground. API: `GET /payments/summary?month=YYYY-MM`. Tests: `tests/summary.test.js`.
+
 ## Tests
 `npm test` runs the unit tests (payment cycles, lesson counter incl. the prepaid/postpaid rules, links, encryption, migration of old data) with plain Node, no install needed.
 

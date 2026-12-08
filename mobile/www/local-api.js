@@ -295,6 +295,50 @@
     const today = day0(new Date());
     return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today, dates[r.id]) }));
   }
+  /* ---------- financial summary of one month (المدفوعات tab) ----------
+     A payment belongs to the month in which it BECOMES DUE (first day of its due window), by the student's own cycle:
+       مقدم + شهري : the cycle start (due during the first 5 days)       مؤخر + شهري : 5 days before the cycle ends
+     Exactly one cycle of a student falls in any given month; the payment is looked up by that cycle (not by the date
+     it was made), so a payment made late still counts in the month it was due.
+       expected  = Σ student fee of every payment due that month        collected = Σ amounts paid for those cycles
+       remaining = what is still owed for them (fee minus paid, never below 0)
+     "number of lessons" students have no calendar cycle: they count in a month when a payment was made in it, and in
+     the CURRENT month also while they are due / late (a future month cannot be predicted from lesson counts). */
+  const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+  function dueCycle(s, M) { // index of the cycle whose payment becomes due in month M ("YYYY-MM"), or null
+    const [y, m] = s.cycle_ym.split('-').map(Number), [My, Mm] = M.split('-').map(Number);
+    const k0 = (My * 12 + Mm - 1) - (y * 12 + m - 1);
+    for (let k = Math.max(0, k0 - 2); k <= k0 + 2; k++) {
+      const open = s.pay_type === 'postpaid' ? addDays(cycleStart(s, k + 1), -5) : cycleStart(s, k);
+      if (ym(open) === M) return k;
+    }
+    return null;
+  }
+  function monthSummary(tid, M, today = day0(new Date())) {
+    const rows = DB.students.filter(s => s.teacher_id === tid), ids = new Set(rows.map(s => s.id));
+    const pays = {};
+    DB.payments.forEach(p => { if (ids.has(p.student_id)) (pays[p.student_id] = pays[p.student_id] || []).push(p); });
+    let expected = 0, collected = 0, remaining = 0, students = 0, paidStudents = 0;
+    const add = (fee, paid) => { expected += fee; collected += paid; remaining += Math.max(0, fee - paid); students++; if (paid > 0) paidStudents++; };
+    for (const s of rows) {
+      const mine = pays[s.id] || [], fee = +s.fee || 0;
+      if (s.calc === 'lessons') {
+        for (const p of mine) if (String(p.month).startsWith('L') && String(p.paid_date).slice(0, 7) === M) add(fee, +p.amount || 0);
+        if (M === ym(today) && ['due', 'late'].includes(lessonsStatus(s).status)) add(fee, 0);
+        continue;
+      }
+      let key;
+      if (s.anchor_kind) { const k = dueCycle(s, M); if (k == null) continue; key = cycleKey(s, k); }
+      else { // students from before dated cycles: calendar months, counted from the month they joined
+        let start = null; try { start = parseDate(s.start_date || s.created_at); } catch { /* unknown start: counted in every month */ }
+        if (start && ym(start) > M) continue;
+        key = M;
+      }
+      add(fee, mine.filter(p => p.month === key).reduce((t, p) => t + (+p.amount || 0), 0));
+    }
+    return { month: M, expected, collected, remaining, students, paid_students: paidStudents };
+  }
+
   // +1 to the counter of every "number of lessons" student for each lesson that has finished in the calendar
   function processLessons(tid, now = new Date()) {
     const nowS = isoMin(now); let changed = false;
@@ -643,6 +687,7 @@
   route('PUT', '/profile', c => updateProfile(current(c), c.body));
   // students
   route('GET', '/students', c => studentsWithStatus(current(c).id));
+  route('GET', '/payments/summary', c => { const M = c.q.get('month') || ym(new Date()); if (!MONTH_RE.test(M)) fail(400, 'شهر غير صحيح'); return monthSummary(current(c).id, M); });
   route('POST', '/students', c => {
     const t = current(c); checkStudent(c.body);
     const st = normStudent({ id: nextId('students'), teacher_id: t.id, parent_name: '', parent_phone: '', start_date: '', ...studentFields(c.body), created_at: isoDate(new Date()) });
@@ -789,5 +834,5 @@
     save();
   })();
 
-  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, statusFor, monthlyStatus, processLessons, eventsBetween, expand, encryptWith, decryptEnvelope, deriveRaw, b64 } };
+  window.LocalAPI = { call, ready, ApiError, autoBackupIfDue, _debug: { get db() { return DB; }, paymentStatus, statusFor, monthlyStatus, monthSummary, dueCycle, processLessons, eventsBetween, expand, encryptWith, decryptEnvelope, deriveRaw, b64 } };
 })();

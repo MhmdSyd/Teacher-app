@@ -87,3 +87,13 @@ textarea.i{padding:8px 12px;min-height:70px}
 .ce.cx{background:#F3F5F5;border-right-color:#C5CFCD;opacity:.75}
 .ce.cx b,.ce.cx span{color:#8A9B98}
 .ce.cx b{text-decoration:line-through}
+/* المدفوعات: month switcher + financial summary */
+.mb{display:flex;align-items:center;justify-content:space-between;gap:4px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:2px}
+.mbb{background:none;border:0;color:var(--pri);font:700 26px/1 Cairo,Tahoma,sans-serif;min-width:56px;min-height:48px;cursor:pointer;border-radius:12px}
+.mbb:active{background:var(--bg)}
+.mc{display:flex;flex-direction:column;align-items:center;line-height:1.35}
+.mc .link{padding:0;font-size:13px}
+.fin{display:flex;gap:8px}
+.fin .c{flex:1;min-width:0;padding:10px 6px;align-items:center;text-align:center;gap:2px}
+.fin .c .t{font-size:12px}
+.fin .c b{font-size:19px;line-height:1.2;overflow-wrap:anywhere}
