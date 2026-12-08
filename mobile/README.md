@@ -29,10 +29,10 @@ Google needs to know your app's package name and signing certificate. No client 
    - Package name: `com.teacherapp.muallimi`
    - SHA-1: `FC:AF:E2:92:70:1B:0A:55:BE:15:E0:E8:AB:83:72:F1:47:55:5D:8F` (the key committed in `mobile/keystore/`; the workflow prints it too)
 
-That's all. Open the app → **المتابعة بحساب جوجل**.
+That's all. Open the app → **المتابعة بحساب Google**.
 
 ## Google Meet links
-In the حصة form, **إنشاء رابط اجتماع جوجل** creates a new, unique Meet meeting (Meet REST API, anyone with the link can join) and saves the link with the حصة. The first time, Google asks the teacher to allow Meet access; **روابطي المحفوظة** or pasting a link still works for existing links. Works for accounts signed in with Google.
+In the حصة form, **إنشاء رابط Google Meet** creates a new, unique Meet meeting (Meet REST API, anyone with the link can join) and saves the link with the حصة. The first time, Google asks the teacher to allow Meet access; **روابطي المحفوظة** or pasting a link still works for existing links. Works for accounts signed in with Google.
 If Google marks the Meet scope as sensitive for your project, the consent screen shows an "unverified app" warning; add the teacher's Google account under *Test users* (or submit for verification).
 
 ## How backup works

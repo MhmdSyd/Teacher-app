@@ -185,7 +185,9 @@ const navHtml = () => `<nav class="nv">${TABS.map(([id, l, scr]) => `<button cla
 
 function go(screen, p = {}) {
   if (['lecture', 'busy'].includes(screen) && !('ev' in p)) p.ev = null;
-  if (screen === 'sform' && !('edit' in p)) p.edit = null;
+  if (screen === 'sform' && !('edit' in p)) p.edit = S.fromStudent ? S.edit : null; // coming back from a lecture opened in the student form
+  if (!('fromStudent' in p)) p.fromStudent = false;
+  if (!('preStudent' in p)) p.preStudent = null;
   Object.assign(S, p, { screen }); render();
 }
 let renderToken = 0;
@@ -342,7 +344,7 @@ SCREENS.day = async () => {
 async function saveEvent(body) {
   try {
     await api(S.ev ? `/events/${S.ev.id}?occ=${S.ev.occ}` : '/events', S.ev ? 'PUT' : 'POST', body);
-    toast('تم الحفظ', 'ok'); go('day', { view: 'day', day: new Date(body.start.slice(0, 10) + 'T00:00') });
+    toast('تم الحفظ', 'ok'); S.fromStudent ? go('sform') : go('day', { view: 'day', day: new Date(body.start.slice(0, 10) + 'T00:00') });
   } catch (x) { err(x.message); }
 }
 async function deleteEvent() {
@@ -351,7 +353,7 @@ async function deleteEvent() {
     scope = await choiceDlg('حذف موعد متكرر', 'ماذا تريد أن تحذف؟', [['هذا الموعد فقط', 'one', 's danger'], ['كل المواعيد المتكررة', 'all', 'b']]);
     if (!scope) return;
   } else if (!await confirmDlg('حذف الموعد', 'سيتم حذف هذا الموعد نهائياً.')) return;
-  await api(`/events/${S.ev.id}?occ=${S.ev.occ}&scope=${scope}`, 'DELETE'); toast('تم الحذف'); go('day');
+  await api(`/events/${S.ev.id}?occ=${S.ev.occ}&scope=${scope}`, 'DELETE'); toast('تم الحذف'); S.fromStudent ? go('sform') : go('day');
 }
 const DURS = [15, 30, 45, 60];
 const WEEK = [[6, 'السبت'], [0, 'الأحد'], [1, 'الاثنين'], [2, 'الثلاثاء'], [3, 'الأربعاء'], [4, 'الخميس'], [5, 'الجمعة']]; // [JS weekday, name], Saturday first
@@ -360,7 +362,7 @@ SCREENS.lecture = async () => {
   await Promise.all([loadStudents(), loadLocations(), api('/links').then(r => { links = r; }, () => {})]);
   const e = S.ev, now = new Date();
   const savedHit = e && e.link ? links.find(l => l.url === e.link) : null; // editing a lecture whose link is one of the saved ones
-  const sel = new Set(e ? e.students.map(s => s.id) : []);
+  const sel = new Set(e ? e.students.map(s => s.id) : S.preStudent ? [S.preStudent] : []);
   const names = Object.fromEntries(S.students.map(s => [s.id, s.name]));
   const autoName = ids => ids.length === 1 ? (names[ids[0]] || '') : ''; // one student: his name is the default title
   const locs = S.locations.map(l => l.name); if (e && e.location && !locs.includes(e.location)) locs.push(e.location);
@@ -369,7 +371,7 @@ SCREENS.lecture = async () => {
   // days of the weekly repeat: the saved ones, else the weekday of the lecture's date (a lecture saved by the old version has no list)
   const day0Of = e ? new Date(e.start.slice(0, 10) + 'T00:00') : S.day;
   const repSel = new Set(e && e.repeat === 'weekly' && e.repeat_days && e.repeat_days.length ? e.repeat_days : [day0Of.getDay()]);
-  return [`${hdr(e ? 'تعديل حصة' : 'حصة جديدة', { back: 'day' })}
+  return [`${hdr(e ? 'تعديل حصة' : 'حصة جديدة', { back: S.fromStudent ? 'sform' : 'day' })}
   <div class="sc">
     ${e && e.cancelled ? '<div class="c t" style="background:#F1F3F3">هذه الحصة ملغاة؛ تظهر في الجدول بشكل معطّل ولا تُحتسب ضمن عدد حصص الطالب.</div>' : ''}<div class="l">الطلاب (فردي أو مجموعة)</div>
     ${S.students.length ? `<button type="button" class="i msb" id="msBtn" aria-haspopup="true" aria-expanded="false"><span id="msTxt"></span><span aria-hidden="true">▾</span></button>
@@ -396,7 +398,7 @@ SCREENS.lecture = async () => {
       ${fld('ينتهي في (اختياري)', 'fu', { type: 'date', val: e ? e.repeat_until : '' })}
       ${e && e.repeat === 'weekly' ? '<div class="t">التعديل يُطبَّق على هذا الموعد وما بعده.</div>' : ''}</div>
     <div class="l">رابط الاجتماع</div>
-    <div class="r"><button class="${savedHit ? 'b' : 's'}" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط جوجل </button></div>
+    <div class="r"><button class="${savedHit ? 'b' : 's'}" id="lmSaved" type="button" style="flex:1;min-height:44px">رابط محفوظ</button><button class="s" id="lmNew" type="button" style="flex:1;min-height:44px;font-size:14px">إنشاء رابط جوجل</button></div>
     <div id="lmSelWrap" style="${savedHit ? '' : 'display:none'}"><label class="l" for="lmSel">اختر من روابطك المحفوظة</label>
       <select class="i" id="lmSel"><option value="">اختر رابطاً…</option>${links.map(l => `<option value="${esc(l.url)}" ${savedHit && savedHit.id === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></div>
     <input class="i" id="flk" dir="ltr" style="text-align:right" placeholder="الصق رابطاً أو اختر من الأعلى" value="${esc(e ? e.link : '')}" aria-label="رابط الاجتماع">
@@ -487,7 +489,7 @@ SCREENS.lecture = async () => {
       if (!$('fd').value || !$('ft').value) return err('اختر التاريخ والوقت');
       const dv = $('fdu').value === 'custom' ? +$('fduc').value : +$('fdu').value;
       if (!(dv >= 5)) return err('مدة الحصة 5 دقائق على الأقل');
-      saveEvent({ kind: 'lecture', title: $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', repeat_days: rep === 'weekly' ? [...days] : [], student_ids: picked() });
+      saveEvent({ kind: 'lecture', title: (sel.size === 1 && $('ftl').value.trim() === autoName([...sel])) ? '' : $('ftl').value.trim(), location: $('fl').value, start: `${$('fd').value}T${$('ft').value}`, duration: Math.floor(dv), link: $('flk').value.trim(), reminder: +$('fr').value, repeat: rep, repeat_until: rep === 'weekly' ? $('fu').value : '', repeat_days: rep === 'weekly' ? [...days] : [], student_ids: picked() });
     };
     if ($('del')) $('del').onclick = deleteEvent;
     const back = () => go('day', { view: 'day', day: new Date(e0.start) });
@@ -522,7 +524,8 @@ SCREENS.busy = async () => {
 
 /* ---------- students ---------- */
 const stCard = s => `<div class="c tap" data-sd="${s.id}"><div class="r"><b>${esc(s.name)}</b>${badge(s.status)}</div>
-  <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]} · القادم: ${nextText(s)}</span></div>`;
+  <span class="t">${s.age ?? '-'} سنة · ${s.fee} ج.م · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]} · القادم: ${nextText(s)}</span>
+  ${s.lectures && s.lectures.length ? `<span class="t" style="color:var(--pri);font-weight:600">${esc(Sched.text(s.lectures))}</span>` : ''}</div>`;
 function stList() {
   const list = S.students.filter(s => (S.filter === 'all' || s.status === S.filter) && s.name.includes(S.q.trim()));
   $('stList').innerHTML = !S.students.length
@@ -558,6 +561,7 @@ SCREENS.sdet = async () => {
   return [`${hdr(esc(s.name), { back: 'students' }).replace('<span></span></div>', '<button class="bk" id="edit">تعديل</button></div>')}
   <div class="sc"><div class="c"><div class="r"><span class="t">الحالة</span>${badge(s.status)}</div>
     <span class="t">${s.age ?? '-'} سنة · ${period} · ${CALC[s.calc] || CALC.monthly} · ${TYPE[s.pay_type]}</span>
+    ${s.lectures && s.lectures.length ? `<span class="t" style="color:var(--pri);font-weight:600">${esc(Sched.text(s.lectures))}</span>` : ''}
     ${lessons ? `<b>الحصة ${s.lesson_count} من ${s.lessons_per}</b>` : dated ? `<span class="t">${s.status === 'late' ? 'متأخر عن' : s.status === 'due' ? 'آخر موعد' : 'الدفعة القادمة'}: ${s.status === 'late' ? f(s.cycle_start) : f(s.due_date)}</span>` : ''}</div>
   ${info || s.phone ? `<div class="c"><span class="t">بيانات الطالب</span>${info ? `<b>${info}</b>` : ''}${s.phone ? `<a class="link" dir="ltr" style="text-align:right" href="tel:${esc(s.phone)}">${esc(s.phone)}</a>` : ''}</div>` : ''}
   ${legacy ? `<div class="c"><span class="t">ولي الأمر</span><b>${esc(s.parent_name) || '-'}</b>${s.parent_phone ? `<a class="link" dir="ltr" style="text-align:right" href="tel:${esc(s.parent_phone)}">${esc(s.parent_phone)}</a>` : ''}</div>` : ''}
@@ -604,6 +608,8 @@ SCREENS.sform = async () => {
     ${fld('رقم الحصة الحالية / الأخيرة', 'slc', { type: 'number', val: s.lesson_count ?? 0, min: 0 })}
     <div class="t">مثال: 3 من 8. يزيد العداد تلقائياً مع كل حصة تنتهي في الجدول.</div>
     <div class="t" id="lHint"></div></div>
+  <div class="l">الحصص المتكررة</div>
+  <div id="sLec" style="display:flex;flex-direction:column;gap:8px">${s.id ? '<span class="t">جاري التحميل…</span>' : '<div class="c t">احفظ الطالب أولاً ثم عدّل الحصص من هنا.</div>'}</div>
   ${fld('ملاحظات (اختياري)', 'sno', { val: s.notes, area: 1 })}
   <div class="err" id="err" role="alert"></div><div style="flex:1"></div><button class="b" id="save">حفظ الطالب</button></div>`,
   () => {
@@ -620,16 +626,34 @@ SCREENS.sform = async () => {
     paint();
     [['cm', () => calc = 'monthly'], ['cl', () => calc = 'lessons'], ['tp', () => type = 'prepaid'], ['tq', () => type = 'postpaid'], ['k2', () => kind = 'first_lesson'], ['k1', () => kind = 'last_payment']]
       .forEach(([id, fn]) => $(id).onclick = () => { fn(); paint(); });
-    $('save').onclick = async () => {
+    const collect = () => {
       const body = { name: $('sn').value.trim(), age: $('sa').value ? +$('sa').value : null, qualification: $('sq').value.trim(), address: $('sad').value.trim(), phone: $('sph').value.trim(),
         fee: +$('sf').value || 0, calc, pay_type: type, notes: $('sno').value.trim() };
-      if (calc === 'monthly') { if (!$('sdt').value) return err('حدد تاريخ ' + (kind === 'last_payment' ? 'آخر دفعة' : 'أول حصة')); Object.assign(body, { anchor_kind: kind, anchor_date: $('sdt').value }); }
+      if (calc === 'monthly') { if (!$('sdt').value) { err('حدد تاريخ ' + (kind === 'last_payment' ? 'آخر دفعة' : 'أول حصة')); return null; } Object.assign(body, { anchor_kind: kind, anchor_date: $('sdt').value }); }
       else Object.assign(body, { lessons_per: +$('slp').value || 8, lesson_count: +$('slc').value || 0 });
+      return body;
+    };
+    $('save').onclick = async () => {
+      const body = collect(); if (!body) return;
       try {
         await api(S.edit ? '/students/' + S.edit.id : '/students', S.edit ? 'PUT' : 'POST', body);
         toast('تم حفظ الطالب', 'ok'); S.edit ? go('sdet', { cur: S.edit.id }) : go('students');
       } catch (x) { err(x.message); }
     };
+    if (S.edit) api(`/students/${S.edit.id}/lectures`).then(ls => {
+      // open the lecture screen; the form is saved first so nothing typed here is lost
+      const open = async (ev) => {
+        const body = collect(); if (!body) return;
+        try { await api('/students/' + S.edit.id, 'PUT', body); } catch (x) { return err(x.message); }
+        S.edit = { ...S.edit, ...body };
+        go('lecture', { ev, fromStudent: true, preStudent: S.edit.id });
+      };
+      $('sLec').innerHTML = (ls.length ? ls.map(l => `<div class="c"><div class="r"><span class="t" style="color:var(--pri);font-weight:600;flex:1">${esc(Sched.text([{ days: l.repeat_days && l.repeat_days.length ? l.repeat_days : [new Date(l.start.slice(0, 10) + 'T00:00').getDay()], time: l.start.slice(11, 16), group: l.group }]))}</span>
+        <button type="button" class="ch" data-le="${l.id}">تعديل</button></div>${l.title ? `<span class="t">${esc(l.title)}</span>` : ''}</div>`).join('')
+        : '<div class="c t">لا توجد حصص متكررة لهذا الطالب.</div>') + '<button type="button" class="s" id="addLec" style="min-height:44px">+ حصة جديدة لهذا الطالب</button>';
+      $('sLec').querySelectorAll('[data-le]').forEach(b => b.onclick = () => open(ls.find(x => x.id === +b.dataset.le)));
+      $('addLec').onclick = () => open(null);
+    }).catch(x => { $('sLec').innerHTML = `<div class="c t">${esc(x.message)}</div>`; });
   }];
 };
 

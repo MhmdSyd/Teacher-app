@@ -282,6 +282,13 @@
     return monthlyStatus(s, paid, today, paidOn);
   }
   const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // the student's repeating (weekly) lectures that have not ended: single-student and group ones
+  function lecturesOf(tid, sid) {
+    const today = isoDate(new Date()), ids = new Set(DB.event_students.filter(x => x.student_id === sid).map(x => x.event_id));
+    return DB.events.filter(e => e.teacher_id === tid && e.kind === 'lecture' && e.repeat === 'weekly' && ids.has(e.id) && (!e.repeat_until || e.repeat_until >= today))
+      .sort((a, b) => (a.start < b.start ? -1 : 1));
+  }
+  const daysOf = e => e.repeat_days && e.repeat_days.length ? e.repeat_days : [parseDate(e.start.slice(0, 10)).getDay()];
   function studentsWithStatus(tid, onlyId) {
     const rows = DB.students.filter(s => s.teacher_id === tid && (!onlyId || s.id === onlyId)).sort(byName);
     const mine = new Set(DB.students.filter(s => s.teacher_id === tid).map(s => s.id));
@@ -293,7 +300,8 @@
       if (p.source !== 'initial') { const m = (dates[p.student_id] = dates[p.student_id] || new Map()); if (!m.has(p.month) || p.paid_date < m.get(p.month)) m.set(p.month, p.paid_date); }
     });
     const today = day0(new Date());
-    return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today, dates[r.id]) }));
+    return rows.map(r => ({ ...r, ...statusFor(r, pays[r.id] || new Set(), today, dates[r.id]),
+      lectures: lecturesOf(tid, r.id).map(e => ({ id: e.id, days: daysOf(e), time: e.start.slice(11, 16), group: DB.event_students.filter(x => x.event_id === e.id).length > 1 })) }));
   }
   /* ---------- financial summary of one month (المدفوعات tab) ----------
      A payment belongs to the month in which it BECOMES DUE (first day of its due window), by the student's own cycle:
@@ -716,9 +724,13 @@
   });
   route('PUT', '/students/(?<id>\\d+)', c => {
     const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); checkStudent(c.body);
-    const st = DB.students.find(s => s.id === sid), wasLessons = st.calc === 'lessons';
+    const st = DB.students.find(s => s.id === sid), wasLessons = st.calc === 'lessons', prevName = st.name;
     Object.assign(st, studentFields(c.body));
     if (st.calc === 'lessons' && !wasLessons) st.counted_until = isoMin(new Date());
+    if (st.name !== prevName) { // single-student lectures titled with his old name follow the new name (empty title = the student's name)
+      const mine = new Set(DB.event_students.filter(x => x.student_id === sid).map(x => x.event_id));
+      DB.events.forEach(e => { if (mine.has(e.id) && e.title === prevName && DB.event_students.filter(x => x.event_id === e.id).length === 1) e.title = ''; });
+    }
     setupStudent(st); save(); return { ok: true };
   });
   route('DELETE', '/students/(?<id>\\d+)', c => { const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); delStudent(sid); save(); return { ok: true }; });
@@ -743,6 +755,7 @@
     return DB.payments.filter(p => p.student_id === sid).sort((a, b) => (a.paid_date < b.paid_date ? 1 : a.paid_date > b.paid_date ? -1 : b.id - a.id)).map(p => ({ month: p.month, amount: p.amount, paid_date: p.paid_date, lessons: p.lessons || 0 }));
   });
   // events
+  route('GET', '/students/(?<id>\\d+)/lectures', c => { const t = current(c), sid = J(c, 'id'); ownStudent(sid, t.id); return eventsOut(lecturesOf(t.id, sid)).map(e => ({ ...e, group: e.students.length > 1 })); });
   route('GET', '/events', c => {
     const t = current(c); let a, b;
     try { a = parseDT(c.q.get('from')); b = parseDT(c.q.get('to')); } catch { fail(400, 'تاريخ غير صحيح'); }

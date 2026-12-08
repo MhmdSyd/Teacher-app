@@ -309,5 +309,37 @@ let n = 0; const ok = (name) => { n++; };
     const s = (await api('/students'))[0]; assert.equal(s.pay_type, 'prepaid'); assert.equal(s.lesson_count, 3); assert.equal(s.status, 'late');
     ok('backup keeps links'); }
 
+  /* ---- v0.13 #1: student lectures text + API ---- */
+  { const S = require('../www/sched.js');
+    assert.equal(S.text([{ days: [6, 2], time: '20:30' }]), 'السبت - الثلاثاء . الساعة : 8:30 م');
+    assert.equal(S.text([{ days: [6, 3, 5], time: '20:30' }]), 'السبت - الأربعاء - الجمعة . الساعة : 8:30 م');
+    assert.equal(S.text([{ days: [6], time: '20:00' }, { days: [2], time: '20:30' }]), 'السبت : الساعة 8 م - الثلاثاء : الساعة 8:30 م');
+    assert.equal(S.text([{ days: [2], time: '20:30' }, { days: [6], time: '20:30' }]), 'السبت - الثلاثاء . الساعة : 8:30 م', 'two series at the same time are merged');
+    assert.equal(S.text([{ days: [0], time: '09:05', group: true }]), 'الأحد . الساعة : 9:05 ص (جماعية)'); assert.equal(S.text([]), '');
+    const { api, store } = load(); store.token = (await api('/login', 'POST', { username: 'teacher', password: '1234' })).token;
+    for (const n of ['أ', 'ب']) await api('/students', 'POST', { name: n, calc: 'lessons', pay_type: 'prepaid', fee: 1, lessons_per: 8, lesson_count: 0 });
+    let st = await api('/students'); const A = st.find(z => z.name === 'أ'), B = st.find(z => z.name === 'ب');
+    const ev = (o) => api('/events', 'POST', { kind: 'lecture', duration: 30, repeat: 'weekly', repeat_until: '2099-01-01', reminder: 15, ...o });
+    await ev({ start: '2026-12-05T20:30', repeat_days: [6, 2], student_ids: [A.id] });                 // Sat + Tue 8:30 pm (single)
+    await ev({ start: '2026-12-09T18:00', repeat_days: [3], student_ids: [A.id, B.id] });              // Wed 6 pm (group)
+    await ev({ start: '2026-12-05T10:00', repeat: 'none', repeat_until: '', student_ids: [A.id] });    // one-off: not a repeating lecture
+    await ev({ start: '2020-01-04T10:00', repeat_until: '2020-02-01', student_ids: [A.id] });          // ended series
+    st = await api('/students'); const a = st.find(z => z.name === 'أ'), b = st.find(z => z.name === 'ب');
+    assert.equal(S.text(a.lectures), 'السبت - الثلاثاء : الساعة 8:30 م - الأربعاء : الساعة 6 م (جماعية)'); assert.equal(S.text(b.lectures), 'الأربعاء . الساعة : 6 م (جماعية)');
+    const ls = await api(`/students/${A.id}/lectures`); assert.equal(ls.length, 2); assert.equal(ls.filter(l => l.group).length, 1); assert.ok(ls[0].occ && ls[0].students.length);
+    ok('student lectures'); }
+
+  /* ---- v0.13 #4: single-student lecture title follows the student's name ---- */
+  { const { api, store } = load(); store.token = (await api('/login', 'POST', { username: 'teacher', password: '1234' })).token;
+    for (const n of ['س', 'ص']) await api('/students', 'POST', { name: n, calc: 'lessons', pay_type: 'prepaid', fee: 1, lessons_per: 8, lesson_count: 0 });
+    const st = await api('/students'), A = st.find(z => z.name === 'س'), B = st.find(z => z.name === 'ص');
+    const ev = o => api('/events', 'POST', { kind: 'lecture', duration: 30, repeat: 'weekly', repeat_until: '2099-01-01', reminder: 15, start: '2026-12-05T20:00', ...o });
+    await ev({ title: 'س', student_ids: [A.id] });                      // old data: name saved as a fixed title
+    await ev({ title: 'رياضيات', student_ids: [A.id] });                // a real title: never touched
+    await ev({ title: 'س', student_ids: [A.id, B.id] });                // group lecture titled "س": not touched
+    await api(`/students/${A.id}`, 'PUT', { name: 'سارة', calc: 'lessons', pay_type: 'prepaid', fee: 1, lessons_per: 8, lesson_count: 0 });
+    const titles = (await api(`/students/${A.id}/lectures`)).map(l => l.title).sort(); assert.deepEqual(titles, ['', 'رياضيات', 'س'].sort());
+    ok('title follows name'); }
+
   console.log('ALL', n, 'GROUPS PASSED');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });
